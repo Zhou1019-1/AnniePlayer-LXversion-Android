@@ -3675,18 +3675,36 @@ class MediaPlayerBackend(
         if (!MoreSettings.playbackPolicy().usbdacDirect) {
             return UsbdacOpen.NotApplicable
         }
-        if (_dsdTransport.isRaw) {
-            UsbdacNotes.lastOpenNote = "usbdac: skip raw dsd (${_dsdTransport.key})"
-            return UsbdacOpen.NotApplicable
+        val transport = _dsdTransport
+        val level = _activeDsdLevel
+        val packing = when {
+            !transport.isRaw -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM
+            transport == DsdTransport.dop -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP
+            else -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.NATIVE_BE
         }
-        val request = usbdacPcmRequest(
-            sampleRate = format.sampleRate,
-            channels = format.channelCount,
-            pcmEncoding = format.pcmEncoding,
-            ratePolicy = dev.usbdac.RatePolicy.EXACT,
-        ) ?: run {
-            UsbdacNotes.lastOpenNote = "usbdac: skip encoding ${format.pcmEncoding}"
-            return UsbdacOpen.NotApplicable
+        val request = if (transport.isRaw) {
+            if (level == null) {
+                UsbdacNotes.lastOpenNote = "usbdac: skip raw dsd without level"
+                return UsbdacOpen.NotApplicable
+            }
+            usbdacRequest(
+                sampleRate = format.sampleRate,
+                channels = format.channelCount,
+                bitDepth = 24,
+                dsdBitRate = level.bitRate,
+                transport = transport,
+                ratePolicy = dev.usbdac.RatePolicy.EXACT,
+            )
+        } else {
+            usbdacPcmRequest(
+                sampleRate = format.sampleRate,
+                channels = format.channelCount,
+                pcmEncoding = format.pcmEncoding,
+                ratePolicy = dev.usbdac.RatePolicy.EXACT,
+            ) ?: run {
+                UsbdacNotes.lastOpenNote = "usbdac: skip encoding ${format.pcmEncoding}"
+                return UsbdacOpen.NotApplicable
+            }
         }
         val policy = usbdacPolicy(
             takeOverDac = true,
@@ -3697,15 +3715,15 @@ class MediaPlayerBackend(
         val selected = try {
             _usbdac.openDirect(request, policy)
         } catch (e: dev.usbdac.DacException) {
-            UsbdacNotes.lastOpenNote = "usbdac: ${e.code} ${e.detail}"
+            UsbdacNotes.lastOpenNote = "usbdac: ${transport.key} ${e.code} ${e.detail}"
             return UsbdacOpen.Failed(e.code.name, e.detail)
         } catch (e: Throwable) {
-            UsbdacNotes.lastOpenNote = "usbdac: ${e::class.java.simpleName} ${e.message}"
+            UsbdacNotes.lastOpenNote = "usbdac: ${transport.key} ${e::class.java.simpleName} ${e.message}"
             return UsbdacOpen.Failed(e::class.java.simpleName, e.message ?: "")
         } ?: run {
             return UsbdacOpen.Failed("NOT_DIRECT", UsbdacNotes.lastFailure)
         }
-        UsbdacNotes.lastOpenNote = "usbdac: opened ${selected.format}"
+        UsbdacNotes.lastOpenNote = "usbdac: opened ${selected.format} transport=${transport.key}"
         _usbdacHeld = true
         return UsbdacOpen.Opened(
             _usbdac.port(
@@ -3715,6 +3733,7 @@ class MediaPlayerBackend(
                     UsbdacNotes.lastFailure = line
                     _mainHandler.post { runCatching { _reloadCurrentSource() } }
                 },
+                packing = packing,
             ),
         )
     }

@@ -11,6 +11,8 @@ internal class UsbdacPort(
     override val path: SinkKind,
     private val onFailure: (String) -> Unit = {},
     private val dacVolume: dev.usbdac.DacVolume? = null,
+    private val packing: com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing =
+        com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM,
 ) : OutputPort {
 
     private var anchorUs: Long = C.TIME_UNSET
@@ -73,11 +75,16 @@ internal class UsbdacPort(
             return true
         }
         val room = output.writableBytes
-        if (room < need) {
-            return false
+        if (packing == com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM) {
+            if (room < need) {
+                return false
+            }
         }
         if (resync) {
             anchor(presentationTimeUs)
+        }
+        if (packing != com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM) {
+            return writeRawDsd(buffer, presentationTimeUs)
         }
         val taken = try {
             output.write(buffer)
@@ -92,6 +99,73 @@ internal class UsbdacPort(
             )
             return false
         }
+        return true
+    }
+
+    private val rawIn = java.io.ByteArrayOutputStream(64 * 1024)
+
+    private val rawOut = java.io.ByteArrayOutputStream(64 * 1024)
+
+    private fun writeRawDsd(buffer: ByteBuffer, presentationTimeUs: Long): Boolean {
+        val unitIn = if (packing == com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP) {
+            com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.BYTES_PER_FRAME
+        } else {
+            com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.BYTES_PER_PAIR
+        }
+        val units = buffer.remaining() / unitIn
+        if (units <= 0) {
+            return false
+        }
+        val outBytes = if (packing == com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP) {
+            units * com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.DSD_BYTES_PER_FRAME * 2
+        } else {
+            units * com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.BYTES_PER_WORD * 2
+        }
+        if (output.writableBytes < outBytes) {
+            return false
+        }
+        rawIn.reset()
+        val src = ByteArray(units * unitIn)
+        val view = buffer.duplicate()
+        view.get(src, 0, src.size)
+        rawIn.write(src, 0, src.size)
+        rawOut.reset()
+        val out = ByteArray(outBytes)
+        val produced = if (packing == com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP) {
+            com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.unpackDopFrames(src, 0, units, out, 0)
+        } else {
+            com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.unpackNativeWords(
+                src,
+                0,
+                units,
+                out,
+                0,
+                packing == com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.NATIVE_BE,
+            )
+        }
+        if (produced <= 0) {
+            fail("dsd", DacException(dev.usbdac.DacErrorCode.INVALID_ARGUMENT, "unpack failed"))
+            buffer.position(buffer.position() + src.size)
+            return false
+        }
+        rawOut.write(out, 0, produced)
+        val chunk = ByteBuffer.allocateDirect(produced)
+        chunk.put(out, 0, produced)
+        chunk.flip()
+        val taken = try {
+            output.write(chunk)
+        } catch (e: DacException) {
+            fail("write-dsd", e)
+            0
+        }
+        if (taken != produced) {
+            fail(
+                "partial-dsd",
+                DacException(dev.usbdac.DacErrorCode.INVALID_STATE, "took $taken of $produced bytes"),
+            )
+            return false
+        }
+        buffer.position(buffer.position() + src.size)
         return true
     }
 
@@ -173,17 +247,4 @@ internal class UsbdacPort(
     override fun hasPendingData(): Boolean = output.latencyFrames > 0L
 
     override fun isHealthy(): Boolean = !failed
-
-    override fun setVolumeMultiplier(multiplier: Float) {
-        val volume = dacVolume ?: return
-        if (failed) {
-            return
-        }
-        runCatching {
-            val range = volume.range
-            val attenuation = 20.0 * kotlin.math.log10(multiplier.coerceIn(0.001f, 1f).toDouble())
-            val db = (range.maxDb + attenuation).coerceIn(range.minDb, range.maxDb)
-            volume.setDb(db)
-        }
-    }
 }

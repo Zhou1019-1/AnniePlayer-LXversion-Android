@@ -55,12 +55,15 @@ internal class UsbdacOutputFactory(private val context: Context) {
     fun port(
         selected: SelectedOutput,
         onFailure: (String) -> Unit = {},
+        packing: com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing =
+            com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM,
     ): UsbdacPort = UsbdacPort(
         output = selected,
         counterRateHz = selected.format.counterRateHz,
         path = usbdacSinkKind(selected.decision.kind),
         onFailure = onFailure,
         dacVolume = selected.volume,
+        packing = packing,
     )
 
     fun changes(policy: OutputPolicy): Flow<OutputChange> = selector(policy).changes

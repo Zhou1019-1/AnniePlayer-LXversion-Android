@@ -96,11 +96,28 @@ logcat           无 FATAL / UnsatisfiedLinkError / dlopen failed
 
 ## 5. 还没做（下一步顺序）
 
-1. **真机验一首**：插 DAC、开「USB 独占」，看 `onSinkRouting` 报的是不是 `usb-direct`，以及库的 `bitPerfect` / 位置。
-2. 给 `usbdacDirect` 加一条 UI 行（现在只有状态 + setter，没有界面入口）。
-3. **DSD 交给库**：`StreamRequest.dsdNative` / `dop`，并把 `usbdacDsdChain` 接进降级决策（替换 `DsdTransport.fallbackChain` 的判定部分，保留按档位记忆）。
-4. 删自研：`native-uac.cpp`(3891) / `native-oboe-stream.cpp`(632) / `pcm-ring.h`(230) / `uac-policy.h`(51)、Kotlin 侧 `ExclusiveOutput` / `PcmEngine` / `AudioDirectProbe` / `AaudioProbe` / `ExclusiveVolume` / `DsdOutput` / `dsd/*`。
-5. 保留：`dap/`（13 文件 2,976 行）+ `native-dap-dsd.cpp`(1087) + `OutputPort`/`UacRing`/`UacClock`/`ExclusiveClock`（DAP 依赖它们）。
+1. **真机验 DSD**：`native` / `dop` 各一首，看 `UsbdacNotes.lastOpenNote` 里的 `transport=` 与库返回的 `WriteFormat`。
+2. 给 `usbdacDirect` 一条独立 UI 行（现在在设置页「USB 独占」下面，已有开关）。
+3. 删自研：`native-uac.cpp`(3891) / `native-oboe-stream.cpp`(632) / `pcm-ring.h`(230) / `uac-policy.h`(51)、Kotlin 侧 `ExclusiveOutput` / `PcmEngine` / `AudioDirectProbe` / `AaudioProbe` / `ExclusiveVolume` / `DsdOutput` / `dsd/*`。
+4. 保留：`dap/`（13 文件 2,976 行）+ `native-dap-dsd.cpp`(1087) + `OutputPort`/`UacRing`/`UacClock`/`ExclusiveClock`（DAP 依赖它们）。
+
+## 5.1 DSD 交接（已完成的那一半）
+
+库要的是**未打包的原始 1-bit 字节流**（每声道一字节、时间顺序、高位在前），而我们上游给的是已经打包好的线格式，所以加了一层逆变换 `dsd/DsdUnpack`：
+
+| 上游形态 | 逆变换 | 单元测试 |
+|---|---|---|
+| `DSD_U32_BE`（native 默认，`packNativeWords`） | `unpackNativeWords(bigEndian=true)` | `DsdUnpackTest.native_big_endian_round_trips` |
+| `DSD_U32_LE`（DAP 专用） | `unpackNativeWords(bigEndian=false)` | 同上 LE 用例 |
+| DoP 载体（`DopPacker`，`[lo,hi,marker]`） | `unpackDopFrames`（丢标记、还原时序） | `DsdUnpackTest.dop_round_trips_and_drops_markers` |
+
+往返测试直接用我们自己的 `NativeDsdPacker`/`DopPacker` 生成、再用 `DsdUnpack` 还原，断言与原始数组逐字节相同——**这保证逆变换与生产打包器严格互逆**，不是照着文档猜的。
+
+传输选择：`_openUsbdacDirect` 现在按 `_dsdTransport` 构造 `StreamRequest.dsdNative(bitRate)` / `.dop(bitRate)`，并把打包形态传给 `UsbdacPort`；库开流失败会回 `Failed`，由老路径接手（老路径要的正是打包形态，两边互不干扰）。音量：`DacVolume.range`（dB）→ `HardwareVolumeCaps`（1/256 dB）→ `ExclusiveVolume`，滑块与音量键走同一条线。
+
+## 5.2 探针
+
+临时诊断（`UsbdacNotes.dump/record/sink`、端口首块指纹、解码器取样点、`configure` 链路 trace、`usbdac.txt` 落盘）**已全部移除**。保留的只有 `lastOpenNote` / `lastFailure` 两条，给诊断导出用。
 
 ## 6. 这台机器的构建注意事项
 
