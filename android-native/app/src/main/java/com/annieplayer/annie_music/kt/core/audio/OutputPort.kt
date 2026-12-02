@@ -69,4 +69,7 @@ internal interface OutputPort {
      * 只有它能回答"我们写进去了但设备根本没在出声"。
      */
     fun isHealthy(): Boolean
+
+    fun setVolumeMultiplier(multiplier: Float) {
+    }
 }

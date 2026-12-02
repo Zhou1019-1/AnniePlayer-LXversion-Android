@@ -331,6 +331,7 @@ val writeQobuzDownloadTranslation by MoreSettings.writeQobuzDownloadTranslation.
 val writeEnhancedLyrics by MoreSettings.writeEnhancedLyrics.collectAsState()
 val saveLrcFile by MoreSettings.saveLrcFile.collectAsState()
 val usbExclusiveState by MoreSettings.usbExclusiveFlow.collectAsState()
+val usbdacDirectState by MoreSettings.usbdacDirectFlow.collectAsState()
 val aaudioExclusiveState by MoreSettings.aaudioExclusiveFlow.collectAsState()
 val outputToggles by MoreSettings.outputToggles.collectAsState()
 // 引擎要在 `tuningOn` 之前读：`tuningEnabled` 需要它（选了「无」= 一票否决）
@@ -1539,6 +1540,8 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                         }
                     },
                     outputToggles = outputToggles,
+                    usbdacDirect = usbdacDirectState,
+                    onToggleUsbdacDirect = { on -> MoreSettings.setUsbdacDirect(on) },
                     onPickOutputToggles = { MoreSettings.setOutputToggles(it) },
                     aaudioExclusive = aaudioExclusiveState,
                     onToggleAaudioExclusive = { MoreSettings.setAaudioExclusive(it) },

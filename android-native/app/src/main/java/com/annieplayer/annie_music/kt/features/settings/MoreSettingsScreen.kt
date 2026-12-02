@@ -284,6 +284,8 @@ fun moreSettingsGroups(
     onToggleSaveLrcFile: (Boolean) -> Unit,
     usbExclusive: Boolean = false,
     onToggleUsbExclusive: (Boolean) -> Unit = {},
+    usbdacDirect: Boolean = true,
+    onToggleUsbdacDirect: (Boolean) -> Unit = {},
     aaudioExclusive: Boolean = false,
     onToggleAaudioExclusive: (Boolean) -> Unit = {},
     /** 该通路的开关（按源采样率 / Bit Perfect）。开关是**意愿**，不随设备自动关 */
@@ -426,6 +428,19 @@ fun moreSettingsGroups(
                     },
                     checked = usbExclusive,
                     onCheckedChange = { onToggleUsbExclusive(it) },
+                ),
+            )
+            add(
+                MoreSettingSwitch(
+                    key = "audio-usbdac-direct",
+                    label = "用 usbdac 库直连",
+                    subtitle = if (usbdacDirect) {
+                        "USB 独占由 usbdac 驱动 · 开不出来自动退回本机直连"
+                    } else {
+                        "关闭 · USB 独占走本机 libusb 实现"
+                    },
+                    checked = usbdacDirect,
+                    onCheckedChange = { onToggleUsbdacDirect(it) },
                 ),
             )
             add(

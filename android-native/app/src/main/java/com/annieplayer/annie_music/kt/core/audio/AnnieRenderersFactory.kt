@@ -86,6 +86,8 @@ class AnnieRenderersFactory(context: Context) : DefaultRenderersFactory(context)
      */
     internal var dapOpener: ((androidx.media3.common.Format) -> DapDirectOutput?)? = null
 
+    internal var usbdacDirect: ((androidx.media3.common.Format) -> UsbdacOpen)? = null
+
     internal var dapNativeReady: (() -> Boolean)? = null
 
     /**
@@ -309,6 +311,7 @@ class AnnieRenderersFactory(context: Context) : DefaultRenderersFactory(context)
                 // raw 帧没有消费者（内置 DAC 没开成）→ 由播放层记失败并按 PCM 重建。
                 // 不这样处理，1-bit 载荷会掉进系统 mixer，听感是满幅噪声。
                 rawUnroutable = { onDapOpenFailed?.invoke() },
+                usbdacDirect = { format -> usbdacDirect?.invoke(format) ?: UsbdacOpen.NotApplicable },
             )
             return PcmAudioSink(
                 sink,

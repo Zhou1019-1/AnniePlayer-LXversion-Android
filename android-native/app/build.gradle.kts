@@ -21,7 +21,7 @@ android {
 
     defaultConfig {
         applicationId = "com.annieplayer.annie_music.kt"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
@@ -238,6 +238,7 @@ dependencies {
     // DT_NEEDED 与符号版本（`avcodec_open2@LIBAVCODEC_62`）必须与 libav*.so 的 major 对齐，
     // 自己重写这套 JNI 不划算。改动只发生在「libav 那 7 个 so」这一层。
     implementation(files("libs/ffmpeg-kit-audio-8.1.9.jar"))
+    implementation(files("libs/usbdac-0.2.6.aar"))
     // ffmpeg-kit 的**运行时硬依赖**：`FFmpegKitConfig` 的静态初始化会直接引用
     // `com.arthenica.smartexception.java.Exceptions`，缺了它就是
     // `NoClassDefFoundError` → `FFmpegKitConfig.<clinit>` 失败 → 之后**所有**

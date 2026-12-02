@@ -3,6 +3,7 @@ package com.annieplayer.annie_music.kt.core.audio
 data class PlaybackPolicy(
     val usbExclusive: Boolean = false,
     val aaudioExclusive: Boolean = false,
+    val usbdacDirect: Boolean = false,
     val toggles: OutputToggles = OutputToggles(),
     val tuningEngine: TuningEngine = TuningEngine.graphic,
 ) {

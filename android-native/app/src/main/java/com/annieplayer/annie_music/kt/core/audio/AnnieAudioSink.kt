@@ -91,6 +91,8 @@ internal class AnnieAudioSink(
      * 上游据此把这一档的 native 记成失败，并按 PCM 重建音源。
      */
     private val rawUnroutable: () -> Unit = {},
+
+    private val usbdacDirect: (Format) -> UsbdacOpen = { UsbdacOpen.NotApplicable },
 ) : AudioSink {
 
     private var listener: AudioSink.Listener? = null
@@ -278,11 +280,48 @@ internal class AnnieAudioSink(
 
         val req = sinkRequest(format)
         val chain = resolveSinkChain(req)
+        var usbdacFailure: UsbdacOpen.Failed? = null
+        if (chain.contains(SinkKind.usbUac)) {
+            val attempt = runCatching { usbdacDirect(format) }
+                .getOrElse { UsbdacOpen.Failed("throw", it.message ?: it::class.java.simpleName) }
+            when (attempt) {
+                is UsbdacOpen.Opened -> {
+                    val libraryPort = attempt.port
+                    backendSlot = Backend(
+                        port = libraryPort,
+                        onReconfigure = { runCatching { libraryPort.release() } },
+                        onDispose = { runCatching { libraryPort.release() } },
+                    )
+                    routingReporter(libraryPort.path, null, usbdacBitDepth(format.pcmEncoding) ?: 0)
+                    runCatching { libraryPort.play() }
+                    return
+                }
+
+                is UsbdacOpen.Failed -> {
+                    UsbdacNotes.lastFailure = attempt.reasonLine
+                    usbdacFailure = attempt
+                }
+
+                UsbdacOpen.NotApplicable -> Unit
+            }
+        }
         val wantExclusive = chain.contains(SinkKind.usbUac) || chain.contains(SinkKind.oboe)
         if (wantExclusive) {
             when (exclusive.configure(format)) {
                 ExclusiveOpenResult.Opened -> {
                     backendSlot = Backend(port = exclusive)
+                    usbdacFailure?.let { failed ->
+                        routingReporter(
+                            SinkKind.usbUac,
+                            DowngradeNotice(
+                                wanted = SinkKind.usbUac,
+                                actual = SinkKind.usbUac,
+                                reason = DowngradeReason.UsbdacUnavailable,
+                                detail = failed.reasonLine,
+                            ),
+                            usbdacBitDepth(format.pcmEncoding) ?: 0,
+                        )
+                    }
                     return
                 }
 

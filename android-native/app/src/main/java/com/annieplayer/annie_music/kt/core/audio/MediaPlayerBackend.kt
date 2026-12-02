@@ -704,6 +704,7 @@ class MediaPlayerBackend(
         // DAP 内置 DAC 直通：普通 PCM / DoP 走 DIRECT PCM 端口，raw native 走私有 DSD 容器，
         // 分流依据是**源自己声明的字节形状**（见 `_openDapDirect`）。
         renderersFactory.dapOpener = { format -> _openDapDirect(format) }
+        renderersFactory.usbdacDirect = { format -> _openUsbdacDirect(format) }
         renderersFactory.dapNativeReady = { _dapWorkingNow() != null }
         // 内置 DAC 没开成 → 记这一档失败 + 按 PCM 重建。三种触发（dapOpener 返回 null /
         // open 失败 / raw 帧无消费者）殊途同归：这一首的 native 走不了，
@@ -738,7 +739,7 @@ class MediaPlayerBackend(
                         // 取决于「有没有 raw alt」「这台设备收不收这个帧率」，不读就只能一律降级。
                         // 读到（或换了设备）就算一次"计划变化"，必须重建 —— transport 是在
                         // `_setSource` 里算死的，不重建的话这一首仍按 PCM 送。
-                        val capsChanged = if (path == SinkKind.usbUac) {
+                        val capsChanged = if (path == SinkKind.usbUac && !_usbdacHeld) {
                             _refreshUsbDacCaps()
                         } else {
                             false
@@ -3668,6 +3669,61 @@ class MediaPlayerBackend(
      * ⚠️ 私有容器只认探测测到的**那个率**。探测按 DSD64 跑，所以 DSD128 以上现在会退到
      * DoP / PCM —— 这是"不拿没测过的组合去赌"的代价，等探测支持按档位跑再放开。
      */
+    private fun _openUsbdacDirect(
+        format: androidx.media3.common.Format,
+    ): UsbdacOpen {
+        if (!MoreSettings.playbackPolicy().usbdacDirect) {
+            return UsbdacOpen.NotApplicable
+        }
+        if (_dsdTransport.isRaw) {
+            UsbdacNotes.lastOpenNote = "usbdac: skip raw dsd (${_dsdTransport.key})"
+            return UsbdacOpen.NotApplicable
+        }
+        val request = usbdacPcmRequest(
+            sampleRate = format.sampleRate,
+            channels = format.channelCount,
+            pcmEncoding = format.pcmEncoding,
+            ratePolicy = dev.usbdac.RatePolicy.EXACT,
+        ) ?: run {
+            UsbdacNotes.lastOpenNote = "usbdac: skip encoding ${format.pcmEncoding}"
+            return UsbdacOpen.NotApplicable
+        }
+        val policy = usbdacPolicy(
+            takeOverDac = true,
+            allowConversion = false,
+            allowFixedVolume = true,
+            forceDirect = true,
+        )
+        val selected = try {
+            _usbdac.openDirect(request, policy)
+        } catch (e: dev.usbdac.DacException) {
+            UsbdacNotes.lastOpenNote = "usbdac: ${e.code} ${e.detail}"
+            return UsbdacOpen.Failed(e.code.name, e.detail)
+        } catch (e: Throwable) {
+            UsbdacNotes.lastOpenNote = "usbdac: ${e::class.java.simpleName} ${e.message}"
+            return UsbdacOpen.Failed(e::class.java.simpleName, e.message ?: "")
+        } ?: run {
+            return UsbdacOpen.Failed("NOT_DIRECT", UsbdacNotes.lastFailure)
+        }
+        UsbdacNotes.lastOpenNote = "usbdac: opened ${selected.format}"
+        _usbdacHeld = true
+        return UsbdacOpen.Opened(
+            _usbdac.port(
+                selected,
+                onFailure = { line ->
+                    _usbdacHeld = false
+                    UsbdacNotes.lastFailure = line
+                    _mainHandler.post { runCatching { _reloadCurrentSource() } }
+                },
+            ),
+        )
+    }
+
+    private val _usbdac by lazy { UsbdacOutputFactory(_context) }
+
+    @Volatile
+    private var _usbdacHeld: Boolean = false
+
     private fun _openDapDirect(
         format: androidx.media3.common.Format,
     ): com.annieplayer.annie_music.kt.core.audio.dap.DapDirectOutput? {
