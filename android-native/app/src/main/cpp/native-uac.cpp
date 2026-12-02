@@ -17,16 +17,21 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
+#include <cstdlib>
+#include <fstream>
+#include <map>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 #include "pcm-ring.h"
+#include "uac-policy.h"
 namespace
 {
 using annie::ByteRing;
-constexpr int kMicroframesPerSecond = 8000;   
+constexpr int kMicroframesPerSecond = 8000;
+constexpr double kRateRatioLow = 0.90;
+constexpr double kRateRatioHigh = 1.10;   
 // high speed 等时端点，125 µs/包
 /** 
 * 每个 URB 装几个微帧。**这个数字直接决定唤醒率**，而唤醒率是这个通路的主要耗电项。 
@@ -42,6 +47,7 @@ constexpr int kPacketsPerUrb = 24;
 // 21 条 × 24 包 = 63 ms：深度与原来的 64 条 × 8 包持平，**唤醒次数降到三分之一**。
 constexpr int kUrbCount = 21;
 constexpr int kFadeMs = 2;
+constexpr int kRebuildPadMs = 60;
 constexpr int kDrainTimeoutMs = 250;
 constexpr int kFadePackets = kFadeMs * ( kMicroframesPerSecond / 1000 );
 constexpr int kFadeStepQ16 = 65536 / ( kFadePackets > 0 ? kFadePackets : 1 );
@@ -96,6 +102,14 @@ constexpr uint8_t kCsAcInputTerminal = 0x02;
 constexpr uint8_t kCsAcFeatureUnit = 0x06;
 constexpr uint8_t kCsAcClockSource = 0x0A;
 constexpr uint8_t kCsAcClockSelector = 0x0B;
+constexpr uint8_t kCsAcClockMultiplier = 0x0C;
+constexpr uint8_t kCsAcHeader = 0x01;
+constexpr uint8_t kRequestTypeClassOutEp = 0x22;
+constexpr uint8_t kRequestTypeClassInEp = 0xA2;
+constexpr uint8_t kRequestTypeClassOutOther = 0x23;
+constexpr uint8_t kRequestTypeClassInOther = 0xA3;
+constexpr uint8_t kRequestTypeClassOutDevice = 0x20;
+constexpr uint8_t kRequestTypeClassInDevice = 0xA0;
 /** Feature Unit 的 `bmaControls` 位：Master（ch0）那一字节的 bit0 / bit1 */
 constexpr uint8_t kFeatureMute = 0x01;
 constexpr uint8_t kFeatureVolume = 0x02;
@@ -111,6 +125,7 @@ constexpr uint8_t kRequestSetCur = 0x01;
 constexpr uint8_t kRequestGetCur = 0x81;
 constexpr uint8_t kRequestGetRange = 0x82;
 constexpr uint8_t kCsSamFreqControl = 0x01;
+constexpr uint8_t kCsClockValidControl = 0x02;
 constexpr uint8_t kRequestGetInterface = 0x0A;
 // 与 Media3 `C.ENCODING_PCM_*` 一字不差。**不能用"位深"代替编码**：
 // 32 位既可能是 float 也可能是 int32，两者的字节解释完全不同。
@@ -118,6 +133,19 @@ constexpr int kEnc16 = 0x2;
 constexpr int kEnc24 = 0x15;
 constexpr int kEncFloat = 0x4;
 thread_local int g_lastError = 0;
+std::mutex g_detailMx;
+std::string g_lastDetail;
+std::string detailStore( const std::string& text )
+{
+    std::lock_guard< std::mutex > lock( g_detailMx );
+    g_lastDetail = text;
+    return( text );
+}
+std::string detailLoad()
+{
+    std::lock_guard< std::mutex > lock( g_detailMx );
+    return( g_lastDetail );
+}
 struct AltProfile
 {
     int iface = -1;
@@ -128,8 +156,7 @@ struct AltProfile
     int bits = 0;
     int channels = 0;
     int maxPacket = 0;
-    int clockId = 0;    /** `FORMAT_TYPE_I.tSamFreq[]`。**空 = 设备没声明**（continuous 或描述符残缺），     
-*  那时只能照旧盲设率 —— 很多 DAC 的描述符不全，但确实能跑。 */
+    int clockId = 0;
     std::vector< int > rates;    /**     
 * 这个 alt 是 raw DSD 而不是 PCM。     
 *     
@@ -137,6 +164,10 @@ struct AltProfile
 * 相同（都是 4），位深/声道/率全部一样，光看这些字段分不开两者 ——     
 * 而把 PCM 送进 raw DSD 通道，设备不会报错，只会把它当 1-bit 解成满幅噪声。     */
     bool rawDsd = false;
+    uint32_t formats = 0;
+    uint8_t epAttributes = 0;
+    int minRate = 0;
+    int maxRate = 0;
 }
 ;
 struct ParsedConfig
@@ -144,6 +175,7 @@ struct ParsedConfig
     std::vector< AltProfile > alts;   
 // 已按位深偏好排序：24 → 32 → 16 → 其它
 std::vector< int > clockSources;
+    std::vector< std::pair< int, uint8_t > > clockSourceControls;
     std::vector< int > clockSelectors;    /** Clock Selector 的输入清单：`{selectorId, {可选的 ClockSourceId…}}`。
 *
 * **这是 UAC2 时钟链上唯一必须下发、而以前从来没下发过的一环。**
@@ -161,8 +193,13 @@ std::vector< int > clockSources;
 * Feature Unit 的 `bmaControls`：第 0 个是 Master，之后每个声道一个（每项 `bControlSize` 字节）。     
 *     
 * 必须整条留下来 —— 只看 Master 是错的：规范允许 Master 什么都不声明、     
-* 让每个声道各自带 Volume（KA13 就是 `Master = 0x00`）。那种设备只能逐声道下发。     */
+* 让每个声道各自带 Volume。那种设备只能逐声道下发。     */
     std::vector< uint8_t > featureControls;
+    int uacVersion = 2;
+    int acBcd = 0;
+    int acProtocol = 0;
+    std::string csDump;
+    std::vector< std::pair< int, int > > clockMultiplierSources;
     std::string summary;
 }
 ;
@@ -178,6 +215,47 @@ bool featureHasVolume( const std::vector< uint8_t >& controls )
 }
     
 }
+    return( false );
+}
+bool clockFreqWritable( const ParsedConfig& config, int clockId )
+{
+    for( const auto& entry : config.clockSourceControls )    
+{
+        if( entry.first == clockId )        
+{
+            return(( entry.second & 0x02 ) != 0 );
+        
+}
+    
+}
+    return( true );
+}
+int clockThroughMultiplier( const ParsedConfig& config, int clockId )
+{
+    for( const auto& entry : config.clockMultiplierSources )
+    {
+        if( entry.first == clockId )
+        {
+            return( entry.second );
+        }
+    }
+    return( clockId );
+}
+bool packetFitsRate( const AltProfile& p, int rate, size_t frameBytes, int packetsPerSecond, std::string& why )
+{
+    if( p.maxPacket <= 0 || frameBytes == 0 || rate <= 0 )    
+{
+        return( true );
+    
+}
+    const size_t limitFrames = static_cast< size_t >( p.maxPacket ) / frameBytes;
+    const size_t needFrames = static_cast< size_t >( rate ) / static_cast< size_t >( packetsPerSecond > 0 ? packetsPerSecond : 1 );
+    if( limitFrames > 0 && needFrames <= limitFrames )    
+{
+        return( true );
+    
+}
+    why = "端点带宽不足：每微帧需 " + std::to_string( needFrames ) + " 帧，该 alt 上限 "         + std::to_string( limitFrames ) + " 帧（wMaxPacketSize=" + std::to_string( p.maxPacket )         + " B，每帧 " + std::to_string( frameBytes ) + " B）";
     return( false );
 }
 const char* formatName( const AltProfile& p )
@@ -243,6 +321,7 @@ void parseStreamExtra( const uint8_t* extra, int length, AltProfile& out )
             if( dlen >= 11 )            
 {
                 const uint32_t formats =                    static_cast< uint32_t >( extra[ i + 6 ] ) |                    ( static_cast< uint32_t >( extra[ i + 7 ] ) << 8 ) |                    ( static_cast< uint32_t >( extra[ i + 8 ] ) << 16 ) |                    ( static_cast< uint32_t >( extra[ i + 9 ] ) << 24 );
+                out.formats = formats;
                 if(( formats & kAsFormatRawData ) != 0u )                
 {
                     out.rawDsd = true;
@@ -312,6 +391,16 @@ const uint8_t formatType = extra[ i + 3 ];
 }
                 
 }
+                else if( freqType == 0 && dlen >= 14 )
+                {
+                    const int lo = extra[ i + 8 ] | ( extra[ i + 9 ] << 8 ) | ( extra[ i + 10 ] << 16 );
+                    const int hi = extra[ i + 11 ] | ( extra[ i + 12 ] << 8 ) | ( extra[ i + 13 ] << 16 );
+                    if( lo > 0 && hi >= lo )
+                    {
+                        out.minRate = lo;
+                        out.maxRate = hi;
+                    }
+                }
             
 }
         
@@ -349,6 +438,19 @@ std::vector< std::pair< int, int > > terminalToClock;
             if( parsed.acInterface < 0 )            
 {
                 parsed.acInterface = d.bInterfaceNumber;
+                parsed.acProtocol = d.bInterfaceProtocol;
+                if( d.bInterfaceProtocol == 0x20 )
+                {
+                    parsed.uacVersion = 2;
+                }
+                else if( d.bInterfaceProtocol == 0x30 )
+                {
+                    parsed.uacVersion = 3;
+                }
+                else if( d.bInterfaceProtocol != 0 )
+                {
+                    parsed.uacVersion = 1;
+                }
             
 }
             const uint8_t* extra = d.extra;
@@ -366,28 +468,65 @@ std::vector< std::pair< int, int > > terminalToClock;
                 
 }
                 const uint8_t subtype = extra[ k + 2 ];
-                if( subtype == kCsAcInputTerminal && extra[ k ] >= 8 )                
+                {
+                    char csLine[ 160 ];
+                    int used = std::snprintf( csLine, sizeof( csLine ), "CS 24/%02X len=%d:", static_cast< int >( subtype ), static_cast< int >( extra[ k ] ));
+                    const int remain = length - k;
+                    int rawLen = extra[ k ] < 15 ? static_cast< int >( extra[ k ] ) : 15;
+                    if( rawLen > remain )
+                    {
+                        rawLen = remain;
+                    }
+                    for( int b = 3; b < rawLen && used > 0 && used + 4 < static_cast< int >( sizeof( csLine )); b++ )
+                    {
+                        used += std::snprintf( csLine + used, sizeof( csLine ) - used, " %02X", static_cast< int >( extra[ k + b ] ));
+                    }
+                    parsed.csDump += csLine;
+                    parsed.csDump += '\n';
+                }
+                if( subtype == kCsAcHeader && extra[ k ] >= 5 )
+                {
+                    const int bcd = static_cast< int >( extra[ k + 3 ]) | ( static_cast< int >( extra[ k + 4 ]) << 8 );
+                    parsed.acBcd = bcd;
+                    if( parsed.acProtocol == 0 )
+                    {
+                        parsed.uacVersion = ( (( bcd >> 8 ) & 0xFF ) == 1 ) ? 1 : 2;
+                    }
+                }
+                if( subtype == kCsAcClockMultiplier && extra[ k ] >= 6 )
+                {
+                    const int multiplierId = extra[ k + 3 ];
+                    const int sourceId = extra[ k + 4 ];
+                    if( multiplierId > 0 && sourceId > 0 )
+                    {
+                        parsed.clockMultiplierSources.emplace_back( multiplierId, sourceId );
+                    }
+                }
+                if( subtype == kCsAcInputTerminal && extra[ k ] >= 8 && parsed.uacVersion == 2 )                
 {
                     terminalToClock.emplace_back( extra[ k + 3 ], extra[ k + 7 ] );
                 
 }                else if( subtype == kCsAcFeatureUnit && extra[ k ] >= 8 )                
 {
-                    
-// UAC1 与 UAC2 的 Feature Unit 布局一致：                    
-//   bLength bDescriptorType(0x24) bDescriptorSubtype(6)                    
-//   bUnitID bSourceID bControlSize bmaControls[0..n] iFeature                    
-// `bmaControls[0]` 是 Master，之后每个声道一项，每项 `bControlSize` 字节。
                     const int unitId = extra[ k + 3 ];
-                    const int ctlSize = extra[ k + 5 ];
-                    if( ctlSize >= 1 && unitId > 0 )                    
-{
-                        const int len = extra[ k ];
+                    const int len = extra[ k ];
+                    const int ctlSize = parsed.uacVersion == 1 ? ( len >= 8 ? static_cast< int >( extra[ k + 5 ] ) : 0 ) : 4;
+                    const int ctlOff = parsed.uacVersion == 1 ? k + 6 : k + 5;
+                    if( ctlSize >= 1 && ctlSize <= 4 && unitId > 0 && ctlOff + ctlSize <= k + len - 1 )
+                    {
                         std::vector< uint8_t > controls;
-                        for( int off = k + 6; off < k + len && off < k + 6 + 32 * ctlSize; off += ctlSize )                        
-{
-                            controls.push_back( extra[ off ] );
-                        
-}
+                        for( int off = ctlOff; off + ctlSize <= k + len - 1; off += ctlSize )
+                        {
+                            uint32_t value = 0;
+                            for( int b = 0; b < ctlSize && b < 4; b++ )
+                            {
+                                value |= static_cast< uint32_t >( extra[ off + b ]) << ( 8 * b );
+                            }
+                            const bool volumeWritable = parsed.uacVersion == 1
+                                ? (( extra[ off ] & kFeatureVolume ) != 0 )
+                                : ((( value >> 2 ) & 0x03 ) == 0x03 );
+                            controls.push_back( volumeWritable ? kFeatureVolume : 0 );
+                        }
                         
 // 多条 FU 时优先取「真的有 Volume」的那条，否则留第一条备查
 const bool better = parsed.featureUnitId < 0 ||                                            ( featureHasVolume( controls ) &&                                              !featureHasVolume( parsed.featureControls ));
@@ -402,7 +541,13 @@ const bool better = parsed.featureUnitId < 0 ||                                 
                 
 }                else if( subtype == kCsAcClockSource && extra[ k ] >= 8 )                
 {
-                    parsed.clockSources.push_back( extra[ k + 3 ] );
+                    const int sourceId = extra[ k + 3 ];
+                    if( sourceId > 0 )                    
+{
+                        parsed.clockSources.push_back( sourceId );
+                        parsed.clockSourceControls.emplace_back( sourceId, extra[ k + 5 ] );
+                    
+}
                 
 }                else if( subtype == kCsAcClockSelector && extra[ k ] >= 5 )                
 {
@@ -477,7 +622,7 @@ const bool better = parsed.featureUnitId < 0 ||                                 
                 if(( ep.bEndpointAddress & 0x80 ) != 0 )                
 {
                     
-// 同一个 alt 上的 IN 等时端点就是反馈端点（KA13 这类设备不填 bSynchAddress）
+// 同一个 alt 上的 IN 等时端点就是反馈端点（有的设备不填 bSynchAddress）
 if( profile.epFeedback < 0 )                    
 {
                         profile.epFeedback = ep.bEndpointAddress;
@@ -487,6 +632,7 @@ if( profile.epFeedback < 0 )
                 
 }
                 profile.epOut = ep.bEndpointAddress;
+                profile.epAttributes = ep.bmAttributes;
                 profile.maxPacket = ( ep.wMaxPacketSize & 0x7FF ) * perMicroframe;
                 if(( ep.bSynchAddress & 0x0F ) != 0 )                
 {
@@ -555,10 +701,24 @@ if( x.rawDsd != y.rawDsd )
     char line[ 256 ];
     for( const auto& alt : parsed.alts )    
 {
-        std::snprintf( line, sizeof( line ),                       "alt %d · %s · %d bit · %d ch · 包长 %d · ep 0x%02X · clock %d\n",                       alt.alt, formatName( alt ), alt.bits, alt.channels, alt.maxPacket,                       alt.epOut, alt.clockId );
+        std::snprintf( line, sizeof( line ),                       "alt %d · %s · %d bit · %d ch · 包长 %d · ep 0x%02X · clock %d · fmt 0x%08X",                       alt.alt, formatName( alt ), alt.bits, alt.channels, alt.maxPacket,                       alt.epOut, alt.clockId, alt.formats );
         parsed.summary += line;
+        if( !alt.rates.empty() )
+        {
+            parsed.summary += " · 率";
+            for( int hz : alt.rates )
+            {
+                parsed.summary += " " + std::to_string( hz );
+            }
+        }
+        else if( alt.minRate > 0 )
+        {
+            parsed.summary += " · 率 " + std::to_string( alt.minRate ) + ".." + std::to_string( alt.maxRate );
+        }
+        parsed.summary += "\n";
     
 }
+    parsed.summary += parsed.csDump;
     return( parsed );
 }
 std::string rateRangesOf( libusb_device_handle* dev, int clockId )
@@ -770,6 +930,7 @@ libusb_transfer* fbTransfer = nullptr;
 // 这是唯一能在 bit perfect 下改音量的途径 —— 衰减在 DAC 内部完成，    
 // 我方送过去的 PCM 一个字节都不动。
     bool hwVolPresent = false;
+    bool hwVolMirror = false;
     int hwVolMin = 0;
     int hwVolMax = 0;    /**     
 * 要下发音量的 Feature Unit 通道号。     
@@ -847,6 +1008,11 @@ libusb_transfer* fbTransfer = nullptr;
  0 
 }
 ;
+    std::atomic< bool > fbOnce{ false };
+    uint16_t vid = 0;
+    uint16_t pid = 0;
+    bool rateVerified = false;
+    int hwVolVerifyState = 0;
     bool drained = true;
     bool leaked = false;
     std::atomic< bool > flushRequested
@@ -903,6 +1069,7 @@ paused.store( false, std::memory_order_release );
             return( false );
         
 }
+        startReason = "首次打开";
         if( !startStream( why ))        
 {
             close();
@@ -936,11 +1103,84 @@ paused.store( false, std::memory_order_release );
 * （约 32 ms），每次换率都付一次。不拆流就没有这一段。     */
     bool switchFormat( int rate, int wantEncoding, int wantChannels, std::string& why,                 bool wantRaw = false, int wantWire = 0 )    
 {
+        if( canSwitchInPlace( rate, wantEncoding, wantChannels, wantRaw, wantWire ))
+        {
+            if( switchRateInPlace( rate, wantEncoding, wantWire, why ))
+            {
+                return( true );
+            }
+            detail += "· 就地换率没成，退回拆流重建\n";
+        }
         drainForSwitch();
         if( !teardownForSwitch( why )) return( false );
         applySwitchTarget( rate, wantEncoding, wantChannels, wantRaw, wantWire );
+        startReason = "换率重建";
         return( startStream( why ));
 }
+
+    bool canSwitchInPlace( int rate, int wantEncoding, int wantChannels, bool wantRaw, int wantWire ) const
+    {
+        if( rate <= 0 || profile.clockId <= 0 ) return( false );
+        if( !worker.joinable() || dead.load( std::memory_order_acquire )) return( false );
+        if( wantRaw != rawDsd || wantChannels != channels ) return( false );
+        for( const auto& alt : config.alts )
+        {
+            if( alt.rawDsd == rawDsd && alt.channels == channels
+                && std::find( alt.rates.begin(), alt.rates.end(), rate ) != alt.rates.end())
+            {
+                return( alt.alt == profile.alt && alt.iface == profile.iface );
+            }
+        }
+        return( true );
+    }
+
+    bool switchRateInPlace( int rate, int wantEncoding, int wantWire, std::string& why )
+    {
+        holdRefill.store( true, std::memory_order_release );
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( kDrainTimeoutMs );
+        while( inFlight.load( std::memory_order_acquire ) > 0 && std::chrono::steady_clock::now() < deadline )
+        {
+            std::this_thread::sleep_for( std::chrono::milliseconds( 1 ));
+        }
+        int resolvedClock = profile.clockId;
+        const int picked = selectClockSource( profile.clockId, rate );
+        if( picked > 0 )
+        {
+            resolvedClock = picked;
+        }
+        resolvedClock = clockThroughMultiplier( config, resolvedClock );
+        hostBlocksEntityIndex();
+        int rateState = setRate( resolvedClock, rate );
+        if( rateState < 0 && resolvedClock != profile.clockId )
+        {
+            rateState = setRate( profile.clockId, rate );
+        }
+        if( rateState < 0 )
+        {
+            holdRefill.store( false, std::memory_order_release );
+            why = "就地换率被拒（" + std::to_string( rate ) + " Hz）";
+            return( false );
+        }
+        libusb_set_interface_alt_setting( dev, profile.iface, 0 );
+        std::this_thread::sleep_for( std::chrono::milliseconds( 2 ));
+        libusb_set_interface_alt_setting( dev, profile.iface, profile.alt );
+        sampleRate = rate;
+        inEncoding = wantEncoding;
+        wireBits = wantWire;
+        perMicroframeQ16.store( ( static_cast< int64_t >( rate ) << 16 ) / mfps(), std::memory_order_release );
+        feedbackQ16.store( 0, std::memory_order_relaxed );
+        fbMin.store( 0, std::memory_order_relaxed );
+        fbMax.store( 0, std::memory_order_relaxed );
+        fbCount.store( 0, std::memory_order_relaxed );
+        primeFrames = static_cast< size_t >( std::max( rate, 8000 ) / 50 );
+        padAfterFlush.store( 0, std::memory_order_release );
+        padFramesLeft.store( 0, std::memory_order_release );
+        ring.discardTo( ring.writtenBytes());
+        holdRefill.store( false, std::memory_order_release );
+        detail += "就 地换率 " + std::to_string( rate ) + " Hz（不拆流：SET_CUR + alt 0→N，URB 不重建）\n";
+        pushEvent( kEvReopenRebuild, rate, 0 );
+        return( true );
+    }
 
     bool drainForSwitch()    
 {
@@ -967,12 +1207,13 @@ paused.store( false, std::memory_order_release );
 
     void applySwitchTarget( int rate, int wantEncoding, int wantChannels, bool wantRaw, int wantWire )    
 {
-        detail += "⛔ 拆流重建（alt 需要换）\n";
+        detail += "⛔ 拆流重建\n";
         sampleRate = rate;
         inEncoding = wantEncoding;
         channels = wantChannels;
         rawDsd = wantRaw;
         wireBits = wantWire;
+        padAfterFlush.store( static_cast< uint32_t >( static_cast< size_t >( rate ) * kRebuildPadMs / 1000 ), std::memory_order_release );
         pushEvent( kEvReopenRebuild, rate, 0 );
 }
     /**     
@@ -986,9 +1227,55 @@ paused.store( false, std::memory_order_release );
 * 上界卡在 **1 MB**：描述符里的 `wMaxPacketSize` 偶尔是脏值，不能拿它直接乘出容量；     
 * 而 1 MB 已经够 250 ms @ 384k/32bit（约 800 KB）。以前卡的是 4 MB，等于常驻     
 * 多占 3 MB，且音频数据摊在更大的地址范围里、缓存局部性更差。     */
+    int inFlightDepthMs() const
+    {
+        return( 60 );
+    }
+    int fadePackets() const
+    {
+        return( uacFadePackets( mfps(), kFadeMs ));
+    }
+    int fadeStepQ16() const
+    {
+        return( 65536 / fadePackets());
+    }
+    std::atomic< int > lastFailStatus{ -1 };
+    int stallRecovered = 0;
+    void recoverIfStalled()
+    {
+        if( !dead.load( std::memory_order_acquire )) return;
+        if( stop.load( std::memory_order_acquire ) || paused.load( std::memory_order_acquire )) return;
+        if( dev == nullptr || profile.epOut < 0 ) return;
+        const int status = lastFailStatus.load( std::memory_order_acquire );
+        if( status != LIBUSB_TRANSFER_STALL && status != LIBUSB_TRANSFER_ERROR ) return;
+        if( stallRecovered >= 2 ) return;
+        if( inFlight.load( std::memory_order_acquire ) > 0 ) return;
+        ++stallRecovered;
+        libusb_clear_halt( dev, static_cast< unsigned char >( profile.epOut ));
+        for( auto& urb : urbs )
+        {
+            urb.busy.store( false, std::memory_order_release );
+        }
+        lastFailStatus.store( -1, std::memory_order_release );
+        error = 0;
+        dead.store( false, std::memory_order_release );
+        detail += "↺ 端点 STALL（status=" + std::to_string( status ) + "）：已 clear_halt 并重新提交，第 "
+            + std::to_string( stallRecovered ) + " 次\n";
+    }
+    bool standby = false;
+    int urbCount() const
+    {
+        return( uacUrbCount( mfps(), kPacketsPerUrb, inFlightDepthMs()));
+    }
+    int mfps() const
+    {
+        libusb_device* d = dev != nullptr ? libusb_get_device( dev ) : nullptr;
+        const int speed = d != nullptr ? libusb_get_device_speed( d ) : LIBUSB_SPEED_UNKNOWN;
+        return( speed == LIBUSB_SPEED_LOW || speed == LIBUSB_SPEED_FULL ? 1000 : 8000 );
+    }
     size_t ringCapacityBytes( size_t pipeFrames ) const    
 {
-        const size_t perSecond = outFrameBytes > 0            ? ( static_cast< size_t >( profile.maxPacket ) / outFrameBytes ) *              static_cast< size_t >( kMicroframesPerSecond )            : 0;
+        const size_t perSecond = outFrameBytes > 0            ? ( static_cast< size_t >( profile.maxPacket ) / outFrameBytes ) *              static_cast< size_t >( mfps() )            : 0;
         size_t frames = std::max( 
 {
  static_cast< size_t >( sampleRate ) / 4,                                    perSecond / 4,                                    pipeFrames * 4 
@@ -1022,8 +1309,40 @@ libusb_set_option( nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, nullptr );
             return( false );
         
 }
-        config = parseConfig( dev );
+        libusb_device_descriptor udev{};
+        if( libusb_get_device_descriptor( libusb_get_device( dev ), &udev ) == LIBUSB_SUCCESS )
+        {
+            vid = udev.idVendor;
+            pid = udev.idProduct;
+        }
+        if( config.alts.empty() )
+        {
+            config = parseConfig( dev );
+        }
         detail = config.summary;
+        {
+            char ver[ 96 ];
+            if( config.acBcd > 0 )
+            {
+                std::snprintf( ver, sizeof( ver ), "接口版本 UAC%d（bcdADC=0x%04X · bInterfaceProtocol=0x%02X）",
+                               config.uacVersion, config.acBcd, config.acProtocol );
+            }
+            else
+            {
+                std::snprintf( ver, sizeof( ver ), "接口版本 UAC%d（没读到 AudioControl Header · bInterfaceProtocol=0x%02X）",
+                               config.uacVersion, config.acProtocol );
+            }
+            detail += ver;
+            detail += config.clockMultiplierSources.empty() ? "\n" : " · 含 Clock Multiplier\n";
+            if( config.acProtocol == 0x30 || (( config.acBcd >> 8 ) & 0xFF ) >= 3 )
+            {
+                detail += "⚠ 设备声明 UAC3，尚未实现，按 UAC2 版式试\n";
+            }
+            else if( config.acBcd == 0 && config.acProtocol == 0 )
+            {
+                detail += "⚠ 既没有 Header 也没有 bInterfaceProtocol，版本只能按 UAC2 版式试\n";
+            }
+        }
         if( config.alts.empty())        
 {
             error = -3;
@@ -1080,8 +1399,24 @@ libusb_set_option( nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, nullptr );
     
 }
     /** 按当前 `sampleRate`/`channels` 起一条流。接口必须已 claim。 */
-    bool startStream( std::string& why )    
+        std::string ratioText( double ratio )
+    {
+        char buf[ 32 ];
+        std::snprintf( buf, sizeof( buf ), "%.3f", ratio );
+        return( std::string( buf ));
+    }
+    bool startStream( std::string& why )
+    {
+        if( startStreamOnce( why ))
+        {
+            detailStore( detail );
+            return( true );
+        }
+        return( false );
+    }
+    bool startStreamOnce( std::string& why )    
 {
+        const auto startOnceAt = std::chrono::steady_clock::now();
         // **上一条流没排空时，绝对不许在同一条流上重建。**
         //
         // `stopStream()` 在 `drained == false`（还有 transfer 留在内核里）时会提前 return false
@@ -1102,6 +1437,7 @@ libusb_set_option( nullptr, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, nullptr );
         // 也就是"切歌"那条路）才能恢复。
         //
         // 所以这里硬拒绝：让上层走"重开会话"，而不是在同一条脏流上继续。
+        rateVerified = false;
         if( !urbs.empty() || fbTransfer != nullptr )        
 {
             error = -14;
@@ -1197,7 +1533,21 @@ const AltProfile* chosen = byRate != nullptr            ? byRate            : ( 
         if( chosen == nullptr )        
 {
             error = -4;
-            why = "没有匹配声道数的音频流（设备声明 " +                  std::to_string( config.alts.front().channels ) + " ch）";
+            if( rawDsd )
+            {
+                uint32_t seen = 0;
+                for( const auto& alt : config.alts )
+                {
+                    seen |= alt.formats;
+                }
+                char reason[ 128 ];
+                std::snprintf( reason, sizeof( reason ), "要送 raw DSD，但没有 alt 声明 raw（bmFormats 汇总 0x%08X）", seen );
+                why = reason;
+            }
+            else
+            {
+                why = "没有匹配声道数的音频流（设备声明 " +                  std::to_string( config.alts.front().channels ) + " ch）";
+            }
             return( false );
         
 }
@@ -1212,22 +1562,57 @@ const AltProfile* chosen = byRate != nullptr            ? byRate            : ( 
                            channels, sampleRate, profile.clockId, profile.maxPacket );
             detail += line;
         }
-// 顺序与内核 `snd_usb_pcm_prepare()` 一致：**先选 alt setting 再设率**。
-        // 反过来（alt 0 时设率）设备会接受请求但不承诺该频率 —— 流没开，时钟是闲的，
-        // 于是 SET 返回成功、GET 读不出值，设备照自己的默认率消费，听感就是噪音。
-        if( libusb_set_interface_alt_setting( dev, profile.iface, profile.alt ) != LIBUSB_SUCCESS )        
+        if( !rawDsd && profile.clockId <= 0 && !profile.rates.empty() )
+        {
+            const bool listed = std::find( profile.rates.begin(), profile.rates.end(), sampleRate ) != profile.rates.end();
+            if( !listed )
+            {
+                error = -17;
+                why = "这条 alt 只声明了";
+                for( size_t i = 0; i < profile.rates.size(); i++ )
+                {
+                    why += ( i == 0 ? " " : "/" ) + std::to_string( profile.rates[ i ] );
+                }
+                why += " Hz，而设备没有可编程时钟源（UAC1），改不了率；请求的是 "
+                    + std::to_string( sampleRate ) + " Hz —— 硬送就是噪音";
+                return( false );
+            }
+        }
+
+        const bool idleFirst = profile.clockId > 0 && clockFreqWritable( config, profile.clockId );
+        if( libusb_set_interface_alt_setting( dev, profile.iface, idleFirst ? 0 : profile.alt ) != LIBUSB_SUCCESS )        
 {
             error = -6;
             why = "设置 alt setting 失败";
             return( false );
         
 }
-        const int activeAlt = currentAltSetting( profile.iface );
-        if( activeAlt >= 0 && activeAlt != profile.alt )        
+        if( idleFirst )
+        {
+            detail += "先把流接口停到 alt 0，再设率（设备在流活跃时不认率变化）\n";
+        }
+        int activeAlt = currentAltSetting( profile.iface );
+        if( !idleFirst && activeAlt >= 0 && activeAlt != profile.alt )
 {
-            error = -10;
-            why = "alt 回读不符：设 " + std::to_string( profile.alt ) +                  "，实际 " + std::to_string( activeAlt );
-            return( false );
+            libusb_set_interface_alt_setting( dev, profile.iface, 0 );
+            std::this_thread::sleep_for( std::chrono::milliseconds( 5 ));
+            libusb_set_interface_alt_setting( dev, profile.iface, profile.alt );
+            for( int attempt = 0; attempt < 3 && activeAlt >= 0 && activeAlt != profile.alt; ++attempt )
+            {
+                std::this_thread::sleep_for( std::chrono::milliseconds( 20 ));
+                activeAlt = currentAltSetting( profile.iface );
+            }
+        
+}
+        if( !idleFirst && activeAlt >= 0 && activeAlt != profile.alt )        
+{
+            detail += "⚠ alt 回读不符（设 " + std::to_string( profile.alt ) +                  "，实际 " + std::to_string( activeAlt ) + "）→ 固件未实现 GET_INTERFACE，按已设置继续\n";
+            detail += "  该接口 alt 清单：";
+            for( const auto& alt : config.alts )
+            {
+                if( alt.iface == profile.iface ) detail += std::to_string( alt.alt ) + "(pkt " + std::to_string( alt.maxPacket ) + ") ";
+            }
+            detail += "\n";
         
 }
         if( profile.clockId > 0 )        
@@ -1241,32 +1626,187 @@ const AltProfile* chosen = byRate != nullptr            ? byRate            : ( 
                 return( false );
             
 }
-            const int rateState = setRate( rateClock, sampleRate );
-            if( rateState < 0 )            
+            if( !clockFreqWritable( config, rateClock ))            
 {
-                error = -11;
-                why = "设备拒绝采样率 " + std::to_string( sampleRate ) + " Hz（时钟源 " +                      std::to_string( profile.clockId ) + "）";
-                return( false );
+                    detail += "⚠ 时钟频率不可编程（bmControls 未声明）→ 率由 alt setting 决定，跳过 SET_CUR\n";
+                    const int now = deviceRate();
+                    if( now == sampleRate )
+                    {
+                        rateVerified = true;
+                        detail += "✔ 回读确认设备已在 " + std::to_string( now ) + " Hz\n";
+                    }
+                    else if( now > 0 )
+                    {
+                        detail += "⚠ 设备当前 " + std::to_string( now ) + " Hz，不是 " + std::to_string( sampleRate ) + " Hz（不可编程，只能照送）\n";
+                    }
+                    else
+                    {
+                        detail += "⚠ 读不回设备当前率（不可编程，只能照送）\n";
+                    }
+            
+}            else            
+{
+                const auto ladderStart = std::chrono::steady_clock::now();
+                int resolvedClock = profile.clockId;
+                {
+                    const int picked = rawDsd ? rateClock : selectClockSource( profile.clockId, sampleRate );
+                    if( picked > 0 )
+                    {
+                        resolvedClock = picked;
+                    }
+                    else
+                    {
+                        detail += "⚠ 时钟选择器 " + std::to_string( profile.clockId ) + " 没有任何输入声明接受 " + std::to_string( sampleRate ) + " Hz → 仍按 clockId 直接设率\n";
+                    }
+                }
+                resolvedClock = clockThroughMultiplier( config, resolvedClock );
+                if( !clockSourceValid( resolvedClock ))
+                {
+                    detail += "⚠ 时钟源 " + std::to_string( resolvedClock ) + " 自报无效（仅供参考，不影响判决）\n";
+                }
+                hostBlocksEntityIndex();
+                int rateState = setRate( resolvedClock, sampleRate );
+                detail += rateState >= 0 ? "✔ 设率：alt N + UAC2 四字节\n" : "· alt N + UAC2 四字节被拒\n";
+                if( rateState < 0 && resolvedClock != profile.clockId )
+                {
+                    rateState = setRate( profile.clockId, sampleRate );
+                    detail += rateState >= 0 ? "✔ 设率：alt N + clockId\n" : "· alt N + clockId 被拒\n";
+                }
+                if( rateState < 0 && std::chrono::steady_clock::now() - ladderStart < std::chrono::milliseconds( 700 ))
+                {
+                    libusb_set_interface_alt_setting( dev, profile.iface, 0 );
+                    std::this_thread::sleep_for( std::chrono::milliseconds( 5 ));
+                    rateState = setRate( resolvedClock, sampleRate );
+                    detail += rateState >= 0 ? "✔ 设率：alt 0 + UAC2 四字节\n" : "· alt 0 + UAC2 四字节被拒\n";
+                    if( rateState < 0 )
+                    {
+                        rateState = setRateV1( resolvedClock, sampleRate );
+                        detail += rateState >= 0 ? "✔ 设率：alt 0 + UAC1 三字节（实体收件）\n" : "· alt 0 + UAC1 三字节 / 实体收件被拒\n";
+                    }
+                    if( rateState < 0 && resolvedClock != profile.clockId )
+                    {
+                        rateState = setRateV1( profile.clockId, sampleRate );
+                        detail += rateState >= 0 ? "✔ 设率：alt 0 + UAC1 三字节（clockId 收件）\n" : "· alt 0 + UAC1 三字节 / clockId 收件被拒\n";
+                    }
+                    libusb_set_interface_alt_setting( dev, profile.iface, profile.alt );
+                }
+                if( rateState < 0 )
+                {
+                    const bool declared = (!profile.rates.empty()
+                        && std::find( profile.rates.begin(), profile.rates.end(), sampleRate ) != profile.rates.end())
+                        || ( profile.minRate > 0 && sampleRate >= profile.minRate && sampleRate <= profile.maxRate );
+                    if( declared )
+                    {
+                        rateState = 0;
+                        rateVerified = true;
+                        detail += "✔ 不设率：该 alt 的 tSamFreq 已声明这个率\n";
+                    }
+                }
+                if( rateState < 0 )                
+{
+                    error = -11;
+                    why = hostBlocksEntityIndex() ? "系统内核拦掉了采样率请求（wIndex 不是接口号），设备没收到" : "设备拒绝采样率 " + std::to_string( sampleRate ) + " Hz（时钟源 " +                          std::to_string( profile.clockId ) + "）";
+                    return( false );
+                
+}
+                if( rateState == 1 || rateState == 2 )
+                {
+                    rateVerified = true;
+                    detail += rateState == 2 ? "✔ 率已确认（UAC1 回读相符）\n" : "✔ 率已确认\n";
+                }
+                else
+                {
+                    const bool inRange = rateInRange( resolvedClock, sampleRate );
+                    const double ratio = inRange ? 0.0 : probeFeedbackRatio( 80 );
+                    if( inRange )
+                    {
+                        rateVerified = true;
+                        detail += "✔ 率在设备声明区间内（回读不可用，按区间确认）\n";
+                    }
+                    else if( ratio <= 0.0 )
+                    {
+                        detail += "⚠ 率回读不符且反馈端点无读数（按已设置处理）\n";
+                    }
+                    else if( ratio > kRateRatioLow && ratio < kRateRatioHigh )
+                    {
+                        rateVerified = true;
+                        detail += "✔ 实测消费率比 " + ratioText( ratio ) + "（回读不可用，按反馈确认）\n";
+                    }
+                    else
+                    {
+                        error = -11;
+                        why = "实测消费率比 " + ratioText( ratio ) + "：设备没有按 " + std::to_string( sampleRate ) + " Hz 运行";
+                        return( false );
+                    }
+                }
             
 }
-            detail += rateState == 1 ? "✔ 率已确认\n" : "⚠ 率未回读\n";
-        
-}
+        }
+        else
+        {
+            if(( profile.epAttributes & 0x01 ) == 0 )
+            {
+                rateVerified = true;
+                detail += "✔ 端点的 bmAttributes 没声明采样率控制（bit0=0）→ 什么都不发，设备只能按自己那个率跑\n";
+            }
+            else
+            {
+            const int uac1State = setRateV1( 0, sampleRate );
+            if( uac1State >= 0 )
+            {
+                rateVerified = true;
+                detail += "✔ 设率（UAC1 端点控制）：设备没有时钟源，率设在端点上\n";
+                libusb_set_interface_alt_setting( dev, profile.iface, 0 );
+                std::this_thread::sleep_for( std::chrono::milliseconds( 5 ));
+                libusb_set_interface_alt_setting( dev, profile.iface, profile.alt );
+            }
+            else if( profile.rates.size() == 1 )
+            {
+                detail += "· UAC1 端点设率被拒，但这条 alt 只声明 "
+                    + std::to_string( profile.rates.front() ) + " Hz，按固定率照送\n";
+            }
+            else
+            {
+                detail += "· UAC1 端点设率被拒（设备可能只吃 alt 里声明的那些率）\n";
+            }
+            }
+        }
+        if( idleFirst )
+        {
+            libusb_set_interface_alt_setting( dev, profile.iface, profile.alt );
+            detail += "设率完成，重新选中 alt " + std::to_string( profile.alt ) + "\n";
+        }
         libusb_clear_halt( dev, profile.epOut );
         outFrameBytes = static_cast< size_t >( profile.subslot ) * static_cast< size_t >( channels );
         inFrameBytes = static_cast< size_t >( encodingBytes( inEncoding )) * static_cast< size_t >( channels );
-        const size_t pipeFrames = static_cast< size_t >( kPacketsPerUrb ) * kUrbCount *                                  static_cast< size_t >( sampleRate ) / kMicroframesPerSecond;        
+        if( !packetFitsRate( profile, sampleRate, outFrameBytes, mfps(), why ))        
+{
+            error = -15;
+            return( false );
+        
+}
+        const size_t pipeFrames = static_cast< size_t >( kPacketsPerUrb ) * static_cast< size_t >( urbCount() ) *                                  static_cast< size_t >( sampleRate ) / static_cast< size_t >( mfps() );
+        detail += "总线 " + std::string( mfps() == 1000 ? "全速（1 ms/包）" : "高速（125 µs/包）" )
+            + " · 在飞 " + std::to_string( kPacketsPerUrb * urbCount() ) + " 包 / " + std::to_string( urbCount() ) + " 条 URB（"
+            + std::to_string( kPacketsPerUrb * urbCount() * 1000 / mfps() ) + " ms）\n";
 // 按这条 alt 的最高承载率分配，换率时不再 resize（理由见 `ringCapacityBytes`）
 ring.init( ringCapacityBytes( pipeFrames ), outFrameBytes );
-        perMicroframeQ16.store(            ( static_cast< int64_t >( sampleRate ) << 16 ) / kMicroframesPerSecond,            std::memory_order_release );
+        perMicroframeQ16.store(            ( static_cast< int64_t >( sampleRate ) << 16 ) / mfps(),            std::memory_order_release );
         feedbackQ16.store( 0, std::memory_order_relaxed );
         fbMin.store( 0, std::memory_order_relaxed );
         fbMax.store( 0, std::memory_order_relaxed );
         fbCount.store( 0, std::memory_order_relaxed );
         fbLastStatus.store( -1, std::memory_order_relaxed );
         fbSubmitResult = 0;        
-// 新流：环是空的，第一批 URB 天然是静音，不需要额外垫子
-padFramesLeft.store( 0, std::memory_order_release );
+        lastFailStatus.store( -1, std::memory_order_release );
+        stallRecovered = 0;
+        standby = false;
+        const uint32_t rebuildPad = padAfterFlush.load( std::memory_order_acquire );
+        padFramesLeft.store( rebuildPad, std::memory_order_release );
+        if( rebuildPad > 0 )
+        {
+            detail += "静音垫 " + std::to_string( rebuildPad * 1000 / ( sampleRate > 0 ? sampleRate : 1 )) + " ms（设备重锁期间送静音）\n";
+        }
         stop.store( false, std::memory_order_release );
         dead.store( false, std::memory_order_release );
         primeFrames = static_cast< size_t >( std::max( sampleRate, 8000 ) / 50 );
@@ -1288,7 +1828,7 @@ padFramesLeft.store( 0, std::memory_order_release );
         padAfterFlush.store( 0, std::memory_order_release );
         fadeInRequested.store( true, std::memory_order_release );
         error = 0;
-        urbs.resize( kUrbCount );
+        urbs.resize( urbCount() );
         for( auto& urb : urbs )        
 {
             urb.transfer = libusb_alloc_transfer( kPacketsPerUrb );
@@ -1312,6 +1852,11 @@ padFramesLeft.store( 0, std::memory_order_release );
             pendingHwVol.store( hwVolCur, std::memory_order_release );
         
 }
+        {
+            const long long ms = static_cast< long long >( std::chrono::duration_cast< std::chrono::milliseconds >(
+                std::chrono::steady_clock::now() - startOnceAt ).count());
+            detail += "重建耗时 " + std::to_string( ms ) + " ms（" + startReason + "：解析描述符 → 挂 alt → 设率 → 起流）\n";
+        }
         worker = std::thread( &UacStream::workerLoop, this );
         return( true );
     
@@ -1378,16 +1923,19 @@ self->inFlight.fetch_sub( 1, std::memory_order_release );
             const int64_t nominal = self->perMicroframeQ16.load( std::memory_order_acquire );
             if( nominal > 0 && value > 0 )            
 {
-                const double ratio = static_cast< double >( value ) / static_cast< double >( nominal );                
-// 少数固件按"每 1 ms"报（8 个微帧的量），用与名义率的比值兜住
-if( ratio > 4.0 && ratio < 12.0 )                
+                const int64_t low = nominal - nominal / 4;
+                const int64_t high = nominal + nominal / 2;
+                while( value > 0 && value < low )                
 {
-                    value /= 8;
+                    value <<= 1;
                 
 }
+                while( value > high )                
+{
+                    value >>= 1;
                 
-// 超出 0.5x..2x 的读数一律当噪声丢弃
-if( value < nominal / 2 || value > nominal * 2 )                
+}
+                if( value < nominal - nominal / 8 || value > high )                
 {
                     value = 0;
                 
@@ -1421,7 +1969,7 @@ if( value < nominal / 2 || value > nominal * 2 )
 }
         
 }
-        if( !self->stop.load( std::memory_order_acquire ) && !self->dead.load( std::memory_order_acquire ))        
+        if( !self->fbOnce.load( std::memory_order_relaxed ) && !self->stop.load( std::memory_order_acquire ) && !self->dead.load( std::memory_order_acquire ))        
 {
             self->inFlight.fetch_add( 1, std::memory_order_release );
             libusb_submit_transfer( transfer );
@@ -1429,11 +1977,177 @@ if( value < nominal / 2 || value > nominal * 2 )
 }
     
 }
-    /**     
-* 设率。`wIndex` 的编码在不同固件上不一致（UAC2 规范是实体 ID，     
-* 但也有固件要求 (接口号<<8)|实体 ID），所以两种都试一遍，并记录每一步的返回码。     
-*     
-* @return 1 = 已确认，0 = 发出去了但设备不回读，-1 = 两种形式都被拒     */
+    double probeFeedbackRatio( int timeoutMs )
+    {
+        if( dev == nullptr || profile.epFeedback <= 0 ) return( 0.0 );
+        const int64_t nominal = ( static_cast< int64_t >( sampleRate ) << 16 ) / mfps();
+        if( nominal <= 0 ) return( 0.0 );
+        perMicroframeQ16.store( nominal, std::memory_order_release );
+        fbOnce.store( true, std::memory_order_release );
+        fbCount.store( 0, std::memory_order_relaxed );
+        feedbackQ16.store( 0, std::memory_order_relaxed );
+        fbLastStatus.store( -1, std::memory_order_relaxed );
+        prepareFeedback();
+        if( fbTransfer == nullptr )
+        {
+            fbOnce.store( false, std::memory_order_release );
+            return( 0.0 );
+        }
+        inFlight.fetch_add( 1, std::memory_order_release );
+        if( libusb_submit_transfer( fbTransfer ) != 0 )
+        {
+            inFlight.fetch_sub( 1, std::memory_order_release );
+            libusb_free_transfer( fbTransfer );
+            fbTransfer = nullptr;
+            fbOnce.store( false, std::memory_order_release );
+            return( 0.0 );
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds( timeoutMs );
+        while( fbCount.load( std::memory_order_acquire ) == 0 && std::chrono::steady_clock::now() < deadline )
+        {
+            timeval tv{};
+            tv.tv_usec = 5000;
+            libusb_handle_events_timeout_completed( ctx, &tv, nullptr );
+        }
+        if( fbCount.load( std::memory_order_acquire ) == 0 )
+        {
+            libusb_cancel_transfer( fbTransfer );
+            const auto giveUp = std::chrono::steady_clock::now() + std::chrono::milliseconds( 60 );
+            while( inFlight.load( std::memory_order_acquire ) > 0 && std::chrono::steady_clock::now() < giveUp )
+            {
+                timeval tv{};
+                tv.tv_usec = 2000;
+                libusb_handle_events_timeout_completed( ctx, &tv, nullptr );
+            }
+        }
+        const int64_t value = feedbackQ16.load( std::memory_order_relaxed );
+        const bool back = inFlight.load( std::memory_order_acquire ) == 0;
+        if( back )
+        {
+            libusb_free_transfer( fbTransfer );
+            fbTransfer = nullptr;
+        }
+        fbOnce.store( false, std::memory_order_release );
+        fbCount.store( 0, std::memory_order_relaxed );
+        if( value <= 0 ) return( 0.0 );
+        return( static_cast< double >( value ) / static_cast< double >( nominal ));
+    }
+    bool clockSourceValid( int sourceId )
+    {
+        if( dev == nullptr || sourceId <= 0 ) return( true );
+        uint8_t value = 1;
+        const int read = libusb_control_transfer( dev, kRequestTypeClassIn, kRequestGetCur,
+                                                  static_cast< uint16_t >( kCsClockValidControl << 8 ),
+                                                  static_cast< uint16_t >( sourceId ), &value, 1, 200 );
+        if( read < 1 )
+        {
+            return( true );
+        }
+        return( value != 0 );
+    }
+    int setRateV1( int entity, int rate )
+    {
+        uint8_t data[ 3 ] =
+        {
+            static_cast< uint8_t >( rate & 0xFF ),
+            static_cast< uint8_t >(( rate >> 8 ) & 0xFF ),
+            static_cast< uint8_t >(( rate >> 16 ) & 0xFF ),
+        };
+        const int targets[ 3 ] =
+        {
+            entity,
+            profile.iface,
+            profile.epOut,
+        };
+        const uint8_t types[ 3 ] =
+        {
+            kRequestTypeClassOut,
+            kRequestTypeClassOut,
+            kRequestTypeClassOutEp,
+        };
+        const uint8_t readTypes[ 3 ] =
+        {
+            kRequestTypeClassIn,
+            kRequestTypeClassIn,
+            kRequestTypeClassInEp,
+        };
+        int best = -1;
+        char line[ 192 ];
+        for( int i = 0; i < 3; i++ )
+        {
+            if( targets[ i ] <= 0 )
+            {
+                continue;
+            }
+            bool duplicate = false;
+            for( int j = 0; j < i; j++ )
+            {
+                if( targets[ j ] == targets[ i ] && types[ j ] == types[ i ] )
+                {
+                    duplicate = true;
+                }
+            }
+            if( duplicate )
+            {
+                continue;
+            }
+            int sent = libusb_control_transfer( dev, types[ i ], kRequestSetCur,
+                                                0x0100, static_cast< uint16_t >( targets[ i ] ), data, 3, 500 );
+            if( sent == LIBUSB_ERROR_PIPE )
+            {
+                libusb_clear_halt( dev, 0 );
+                sent = libusb_control_transfer( dev, types[ i ], kRequestSetCur,
+                                                0x0100, static_cast< uint16_t >( targets[ i ] ), data, 3, 500 );
+            }
+            int back = 0;
+            int got = -1;
+            if( sent >= 0 )
+            {
+                uint8_t rbuf[ 3 ] = { 0 };
+                got = libusb_control_transfer( dev, readTypes[ i ], kRequestGetCur,
+                                               0x0100, static_cast< uint16_t >( targets[ i ] ), rbuf, 3, 300 );
+                if( got >= 3 )
+                {
+                    back = static_cast< int >( rbuf[ 0 ]) | ( static_cast< int >( rbuf[ 1 ]) << 8 )
+                           | ( static_cast< int >( rbuf[ 2 ]) << 16 );
+                }
+            }
+            std::snprintf( line, sizeof( line ), "设率(v1) type=0x%02X wIndex=0x%04X: SET=%d GET=%d 回读=%d\n",
+                           types[ i ], targets[ i ], sent, got, back );
+            detail += line;
+            if( sent >= 0 )
+            {
+                if( back == rate )
+                {
+                    return( 2 );
+                }
+                if( best < 0 )
+                {
+                    best = 1;
+                }
+            }
+        }
+        return( best );
+    }
+    int entityProbe = -1;
+    std::atomic< bool > holdRefill{ false };
+    std::string startReason = "未知";
+    bool hostBlocksEntityIndex()
+    {
+        if( entityProbe >= 0 )
+        {
+            return( entityProbe == 1 );
+        }
+        uint8_t probe[ 4 ] = { 0 };
+        const int got = libusb_control_transfer( dev, kRequestTypeClassIn, kRequestGetCur,
+                                                 static_cast< uint16_t >( kCsSamFreqControl << 8 ),
+                                                 0x00FE, probe, 4, 200 );
+        entityProbe = ( got == LIBUSB_ERROR_IO ) ? 1 : 0;
+        detail += entityProbe == 1
+            ? "内核拦掉了 wIndex 不是接口号的类请求（EINVAL），设备收不到\n"
+            : "内核对 wIndex 不是接口号的类请求放行\n";
+        return( entityProbe == 1 );
+    }
     int setRate( int clockId, int rate )    
 {
         uint8_t data[ 4 ] = 
@@ -1443,7 +2157,7 @@ if( value < nominal / 2 || value > nominal * 2 )
 ;
         const int candidates[ 2 ] = 
 {
-            clockId,            (( acIfNumber > 0 ? acIfNumber : 0 ) << 8 ) | clockId,        
+            clockId,            uacRateWIndexShifted( clockId, acIfNumber ),        
 }
 ;
         int best = -1;
@@ -1456,6 +2170,20 @@ if( value < nominal / 2 || value > nominal * 2 )
                 continue;
             
 }
+            {
+                uint8_t pre[ 4 ] = { 0 };
+                const int look = libusb_control_transfer(                    dev, kRequestTypeClassIn, kRequestGetCur,                    static_cast< uint16_t >( kCsSamFreqControl << 8 ),                    static_cast< uint16_t >( wi ), pre, 4, 200 );
+                if( look >= 4 )
+                {
+                    const int now = static_cast< int >( static_cast< uint32_t >( pre[ 0 ] ) |                                              ( static_cast< uint32_t >( pre[ 1 ] ) << 8 ) |                                              ( static_cast< uint32_t >( pre[ 2 ] ) << 16 ) |                                              ( static_cast< uint32_t >( pre[ 3 ] ) << 24 ));
+                    if( now == rate )
+                    {
+                        std::snprintf( line, sizeof( line ), "设率 wIndex=0x%04X: 设备已是 %d Hz，不发 SET\n", wi, rate );
+                        detail += line;
+                        return( 1 );
+                    }
+                }
+            }
             int sent = libusb_control_transfer(                dev, kRequestTypeClassOut, kRequestSetCur,                static_cast< uint16_t >( kCsSamFreqControl << 8 ),                static_cast< uint16_t >( wi ), data, 4, 500 );
             // EPIPE（-9）在内核里的含义是"这个控制传输被 STALL 了"，而 STALL 常常只是
             // 端点停机状态留下的残留。内核 `snd_usb_clock_set_rate` 的做法是清 halt 再来一次；
@@ -1493,6 +2221,41 @@ if( value < nominal / 2 || value > nominal * 2 )
 }
         
 }
+        if( best < 0 )
+        {
+            const uint8_t altTypes[ 2 ] = { kRequestTypeClassOutOther, kRequestTypeClassOutDevice };
+            const uint8_t altReads[ 2 ] = { kRequestTypeClassInOther, kRequestTypeClassInDevice };
+            for( int i = 0; i < 2; i++ )
+            {
+                int sent = libusb_control_transfer( dev, altTypes[ i ], kRequestSetCur,
+                                                    static_cast< uint16_t >( kCsSamFreqControl << 8 ),
+                                                    static_cast< uint16_t >( clockId ), data, 4, 500 );
+                uint8_t back[ 4 ] = { 0 };
+                const int got = libusb_control_transfer( dev, altReads[ i ], kRequestGetCur,
+                                                         static_cast< uint16_t >( kCsSamFreqControl << 8 ),
+                                                         static_cast< uint16_t >( clockId ), back, 4, 200 );
+                int read = 0;
+                if( got >= 4 )
+                {
+                    read = static_cast< int >( static_cast< uint32_t >( back[ 0 ] ) |
+                                               ( static_cast< uint32_t >( back[ 1 ] ) << 8 ) |
+                                               ( static_cast< uint32_t >( back[ 2 ] ) << 16 ) |
+                                               ( static_cast< uint32_t >( back[ 3 ] ) << 24 ));
+                }
+                std::snprintf( line, sizeof( line ), "设率 type=0x%02X wIndex=0x%04X: SET=%d GET=%d 回读=%d\n",
+                               altTypes[ i ], clockId, sent, got, read );
+                detail += line;
+                if( sent >= 0 && read == rate )
+                {
+                    return( 1 );
+                }
+                if( sent >= 0 )
+                {
+                    best = 0;
+                    break;
+                }
+            }
+        }
         return( best );
     
 }
@@ -1500,6 +2263,71 @@ if( value < nominal / 2 || value > nominal * 2 )
 {
         return( static_cast< int >( static_cast< uint32_t >( p[ 0 ]) |                                              ( static_cast< uint32_t >( p[ 1 ]) << 8 ) |                                              ( static_cast< uint32_t >( p[ 2 ]) << 16 )));
     
+}
+struct RateRange
+{
+    int lo = 0;
+    int hi = 0;
+    int res = 0;
+};
+static uint32_t readU32( const uint8_t* p )
+{
+    return( static_cast< uint32_t >( p[ 0 ]) | ( static_cast< uint32_t >( p[ 1 ]) << 8 )
+            | ( static_cast< uint32_t >( p[ 2 ]) << 16 ) | ( static_cast< uint32_t >( p[ 3 ]) << 24 ));
+}
+static int readU24Bytes( const uint8_t* p )
+{
+    return( static_cast< int >( static_cast< uint32_t >( p[ 0 ]) | ( static_cast< uint32_t >( p[ 1 ]) << 8 )
+                                 | ( static_cast< uint32_t >( p[ 2 ]) << 16 )));
+}
+static std::vector< RateRange > decodeRateRanges( const uint8_t* data, int read )
+{
+    std::vector< RateRange > wide;
+    std::vector< RateRange > narrow;
+    if( read < 1 )
+    {
+        return( wide );
+    }
+    const int count = data[ 0 ];
+    for( int i = 0; i < count && i < 8; i++ )
+    {
+        const int off = 1 + i * 12;
+        if( off + 12 > read )
+        {
+            break;
+        }
+        const uint32_t lo = readU32( data + off );
+        const uint32_t hi = readU32( data + off + 4 );
+        const uint32_t res = readU32( data + off + 8 );
+        if( lo >= 1000 && hi >= lo && hi <= 4000000 )
+        {
+            RateRange r;
+            r.lo = static_cast< int >( lo );
+            r.hi = static_cast< int >( hi );
+            r.res = static_cast< int >( res );
+            wide.push_back( r );
+        }
+    }
+    for( int i = 0; i < count && i < 8; i++ )
+    {
+        const int off = 1 + i * 9;
+        if( off + 9 > read )
+        {
+            break;
+        }
+        const int lo = readU24Bytes( data + off );
+        const int hi = readU24Bytes( data + off + 3 );
+        const int res = readU24Bytes( data + off + 6 );
+        if( lo >= 1000 && hi >= lo && hi <= 4000000 )
+        {
+            RateRange r;
+            r.lo = lo;
+            r.hi = hi;
+            r.res = res;
+            narrow.push_back( r );
+        }
+    }
+    return( wide.size() >= narrow.size() ? wide : narrow );
 }
     /** 这个 Clock Source 是否接受 `rate`（GET_RANGE）。**查不到一律 false —— 不猜。** */
     bool rateInRange( int clockSourceId, int rate ) const    
@@ -1510,46 +2338,20 @@ if( value < nominal / 2 || value > nominal * 2 )
 }
 ;
         const int read = libusb_control_transfer(            dev, kRequestTypeClassIn, kRequestGetRange,            static_cast< uint16_t >( kCsSamFreqControl << 8 ),            static_cast< uint16_t >( clockSourceId ), data, static_cast< int >( sizeof( data )), 300 );
-        if( read < 2 )        
-{
+        if( read < 1 )
+        {
             return( false );
-        
-}
-        const int count = data[ 0 ];        
-// bSamFreqType == 0：连续区间，只给 [min, max]
-        if( count == 0 )        
-{
-            if( read < 8 )            
-{
-                return( false );
-            
-}
-            const int lo = readU24( data + 2 );
-            const int hi = readU24( data + 5 );
-            return( rate >= lo && rate <= hi );
-        
-}
-        for( int i = 0; i < count; i++ )        
-{
-            const int off = 2 + i * 12;
-            if( off + 9 > read )            
-{
-                break;
-            
-}
-            const int lo = readU24( data + off );
-            const int hi = readU24( data + off + 3 );
-            const int res = readU24( data + off + 6 );
-            if( rate >= lo && rate <= hi && ( res == 0 || (( rate - lo ) % res ) == 0 ))            
-{
+        }
+        for( const RateRange& range : decodeRateRanges( data, read ))
+        {
+            if( rate >= range.lo && rate <= range.hi
+                && ( range.res <= 0 || (( rate - range.lo ) % range.res ) == 0 ))
+            {
                 return( true );
-            
-}
-        
-}
+            }
+        }
         return( false );
-    
-}
+    }
     /**
 * 给 Clock Selector 选一路输入，返回"这个率应该设给哪个时钟实体"。
 * 
@@ -1578,17 +2380,24 @@ if( value < nominal / 2 || value > nominal * 2 )
 }
             const int wiCandidates[ 2 ] = 
 {
-  selectorId,                (( acIfNumber > 0 ? acIfNumber : 0 ) << 8 ) | selectorId            
+  selectorId,                uacSelectorWIndexShifted( selectorId, acIfNumber )            
 }
 ;
+            int pin = 0;
             for( int src : entry.second )            
 {
+                ++pin;
                 if( !rateInRange( src, rate ))                
 {
                     continue;
                 
 }
-                uint8_t value = static_cast< uint8_t >( src );
+                if( !clockSourceValid( src ))
+                {
+                    detail += "⚠ 时钟源 " + std::to_string( src ) + " 自报无效（CS_CLOCK_VALID=0），跳过\n";
+                    continue;
+                }
+                uint8_t value = static_cast< uint8_t >( uacSelectorPin( pin - 1 ));
                 for( int i = 0; i < 2; i++ )                
 {
                     const int wi = wiCandidates[ i ];
@@ -1600,6 +2409,13 @@ if( value < nominal / 2 || value > nominal * 2 )
                     const int sent = libusb_control_transfer(                        dev, kRequestTypeClassOut, kRequestSetCur,                        static_cast< uint16_t >(( kCsSelectorControl << 8 ) | 0 ),                        static_cast< uint16_t >( wi ), &value, 1, 300 );
                     if( sent >= 1 )                    
 {
+                        uint8_t back = 0;
+                        const int got = libusb_control_transfer(                        dev, kRequestTypeClassIn, kRequestGetCur,                        static_cast< uint16_t >(( kCsSelectorControl << 8 ) | 0 ),                        static_cast< uint16_t >( wi ), &back, 1, 300 );
+                        if( got >= 1 && back != value )
+                        {
+                            detail += "⚠ 选择器 " + std::to_string( selectorId ) + " 回读 " + std::to_string( back )                                  + " ≠ 写入的 pin " + std::to_string( pin ) + "，换下一路\n";
+                            continue;
+                        }
                         detail += "时钟选择器 " + std::to_string( selectorId ) +                                  " → 时钟源 " + std::to_string( src ) + "（该源接受这个率）\n";
                         return( src );
                     
@@ -1686,6 +2502,8 @@ if( value < nominal / 2 || value > nominal * 2 )
             return;
         
 }
+        
+
         
 // 选通道：Master 声明了 Volume 就用它（一次设置覆盖全部声道）；        
 // 否则逐个声道 —— 但**必须每个声道都有**，只调一路会造成左右不平衡，        
@@ -1844,6 +2662,35 @@ if( !config.featureControls.empty() &&            ( config.featureControls[ 0 ] 
         if( allOk )        
 {
             hwVolCur = clamped;
+            if( hwVolMirror )
+            {
+                const double db = clamped < 0 ? static_cast< double >( clamped ) / 256.0 : 0.0;
+                const double gain = std::pow( 10.0, db / 20.0 );
+                int32_t q16 = static_cast< int32_t >( gain * static_cast< double >( annie::kGainUnity ));
+                if( q16 < 0 ) q16 = 0;
+                if( q16 > annie::kGainUnity ) q16 = annie::kGainUnity;
+                gainQ16.store( q16, std::memory_order_release );
+            }
+            if( hwVolVerifyState == 0 && !hwVolChannels.empty() && !hwVolMirror )
+            {
+                const int channel = hwVolChannels.front();
+                const int back = getHardwareVolume( channel );
+                if( back < 0 )
+                {
+                    hwVolVerifyState = 1;
+                    detail += "硬件音量 ⚠ 设备不回收音量值，无法校验（继续用硬件音量）\n";
+                }
+                else if( std::abs( back - clamped ) <= std::max( 1, hwVolRes ))
+                {
+                    hwVolVerifyState = 1;
+                }
+                else
+                {
+                    hwVolVerifyState = -1;
+                    hwVolMirror = true;
+                    detail += "硬件音量 ✗ 下发 " + std::to_string( clamped ) + " 回读 " + std::to_string( back ) + "：这台设备的音量控制不真正生效 → 本次会话改为软件衰减\n";
+                }
+            }
         
 }
     
@@ -1868,7 +2715,11 @@ if( !config.featureControls.empty() &&            ( config.featureControls[ 0 ] 
  0 
 }
 ;
-        const int read = libusb_control_transfer(            dev, kRequestTypeClassIn, kRequestGetCur,            static_cast< uint16_t >( kCsSamFreqControl << 8 ),            static_cast< uint16_t >( profile.clockId ), back, 4, 200 );
+        int read = libusb_control_transfer(            dev, kRequestTypeClassIn, kRequestGetCur,            static_cast< uint16_t >( kCsSamFreqControl << 8 ),            static_cast< uint16_t >( profile.clockId ), back, 4, 200 );
+        if( read < 4 )
+        {
+            read = libusb_control_transfer(                dev, kRequestTypeClassIn, kRequestGetCur,                static_cast< uint16_t >( kCsSamFreqControl << 8 ),                static_cast< uint16_t >((( profile.clockId & 0xFF ) << 8 ) | ( acIfNumber > 0 ? acIfNumber : 0 )),                back, 4, 200 );
+        }
         if( read < 4 )        
 {
             return( 0 );
@@ -2017,6 +2868,7 @@ if( transfer->status == LIBUSB_TRANSFER_CANCELLED &&                self->stop.l
             
 }
             self->error = -8;
+            self->lastFailStatus.store( transfer->status, std::memory_order_release );
             self->dead.store( true, std::memory_order_release );
             self->pushEvent( kEvDead, 1, static_cast< int >( transfer->status ));
             return;
@@ -2034,6 +2886,7 @@ if( transfer->status == LIBUSB_TRANSFER_CANCELLED &&                self->stop.l
     
 }
     void refillWhenPrimed() {
+        if( holdRefill.load( std::memory_order_acquire )) return;
         if( drainPending.load( std::memory_order_acquire )) return;
         if( startPending.load( std::memory_order_acquire )) {
             if( ring.readableFrames() < primeFrames ) return;
@@ -2045,6 +2898,7 @@ if( transfer->status == LIBUSB_TRANSFER_CANCELLED &&                self->stop.l
     /** 按在飞数量补齐流水线。内核在 HCD 完成上下文里重提，不受用户态调度影响；我们必须自己补。 */
     void refill()    
 {
+        if( holdRefill.load( std::memory_order_acquire )) return;
         for( auto& urb : urbs )        
 {
             if( stop.load( std::memory_order_acquire ) || dead.load( std::memory_order_acquire ))            
@@ -2165,7 +3019,7 @@ const int64_t fb = feedbackQ16.load( std::memory_order_relaxed );
 }
             if( fadeOutRequested.load( std::memory_order_acquire ))            
 {
-                const int next = std::max( 0, fadeQ16.load( std::memory_order_relaxed ) - kFadeStepQ16 );
+                const int next = std::max( 0, fadeQ16.load( std::memory_order_relaxed ) - fadeStepQ16() );
                 fadeQ16.store( next, std::memory_order_release );
                 if( next == 0 )                
 {
@@ -2175,7 +3029,7 @@ const int64_t fb = feedbackQ16.load( std::memory_order_relaxed );
             
 }            else if( fadeInRequested.load( std::memory_order_acquire ))            
 {
-                const int next = std::min( 65536, fadeQ16.load( std::memory_order_relaxed ) + kFadeStepQ16 );
+                const int next = std::min( 65536, fadeQ16.load( std::memory_order_relaxed ) + fadeStepQ16() );
                 fadeQ16.store( next, std::memory_order_release );
                 if( next == 65536 )                
 {
@@ -2319,6 +3173,7 @@ const bool isPaused = paused.load( std::memory_order_acquire );
 }
 ;
             libusb_handle_events_timeout_completed( ctx, &tv, nullptr );
+            recoverIfStalled();
             refillWhenPrimed();
 // 音量下发在这里做：**不能**放到播放线程（一次控制传输几百微秒起，            
 // 那条线程每毫秒都要交 URB）。已挂起的值取一次就清，不会堆积。
@@ -2379,7 +3234,13 @@ inFlight.fetch_sub( 1, std::memory_order_release );
 }
     /** 停流：停 URB、放 transfer、回 alt 0。**保留*
 * dev/ctx 与接口 claim。 */
-    bool stopStream()    
+    bool resumeFromStandby( std::string& why )
+    {
+        startReason = "暂停恢复";
+        padAfterFlush.store( static_cast< uint32_t >( static_cast< size_t >( sampleRate ) * kRebuildPadMs / 1000 ), std::memory_order_release );
+        return( startStream( why ));
+    }
+    bool releaseTransfers()    
 {
         stop.store( true, std::memory_order_release );        
         startPending.store( false, std::memory_order_release );
@@ -2418,6 +3279,12 @@ inFlight.fetch_sub( 1, std::memory_order_release );
             fbTransfer = nullptr;
         
 }
+        return( true );
+    
+}
+    bool stopStream()    
+{
+        if( !releaseTransfers()) return( false );
         if( dev != nullptr && interfaceClaimed && profile.iface >= 0 )        
 {
             libusb_set_interface_alt_setting( dev, profile.iface, 0 );
@@ -2496,7 +3363,7 @@ if( fd < 0 || sampleRate < kMicroframesPerSecond || channels <= 0 )
 false, wireBits ))    
 {
         g_lastError = stream->error;
-        stream->detail = why;
+        stream->detail = detailStore( stream->detail + "✖ " + why + "\n" );
         stream->close();
         if( !stream->leaked )        
 {
@@ -2528,7 +3395,7 @@ if( !stream->open( fd, wordRate, 22, channels, why, /*wantRaw=*/
 true ))    
 {
         g_lastError = stream->error;
-        stream->detail = why;
+        stream->detail = detailStore( stream->detail + "✖ " + why + "\n" );
         stream->close();
         if( !stream->leaked )        
 {
@@ -2555,7 +3422,7 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeReopen
 false, wireBits ))    
 {
         g_lastError = s->error;
-        s->detail = why;
+        s->detail = detailStore( s->detail + "✖ " + why + "\n" );
         return( JNI_FALSE );
     
 }
@@ -2577,7 +3444,7 @@ if( !s->switchFormat( wordRate, 22, channels, why, /*wantRaw=*/
 true ))    
 {
         g_lastError = s->error;
-        s->detail = why;
+        s->detail = detailStore( s->detail + "✖ " + why + "\n" );
         return( JNI_FALSE );
     
 }
@@ -2668,7 +3535,7 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeCapabi
 }
     std::sort( pcmRates.begin(), pcmRates.end());
     std::sort( rawRates.begin(), rawRates.end());
-    const int total = 2 + static_cast< int >( pcmRates.size()) + 1 +                      static_cast< int >( rawRates.size());
+    const int total = 2 + static_cast< int >( pcmRates.size()) + 1 + static_cast< int >( rawRates.size()) + 1;
     std::vector< jint > out;
     out.reserve( static_cast< size_t >( total ));
     out.push_back( hasRaw ? 1 : 0 );
@@ -2676,6 +3543,7 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeCapabi
     for( int hz : pcmRates ) out.push_back( hz );
     out.push_back( static_cast< jint >( rawRates.size()));
     for( int hz : rawRates ) out.push_back( hz );
+    out.push_back( parsed.uacVersion );
     jintArray arr = env->NewIntArray( total );
     if( arr != nullptr )    
 {
@@ -2701,6 +3569,13 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeLastError(        JNIEnv* /* env */, jclass /* 静态方法 */ )
 {
     return( g_lastError );
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeLastDetail(
+        JNIEnv* env, jclass /* 静态方法 */ )
+{
+    const std::string text = detailLoad();
+    return( env->NewStringUTF( text.c_str()));
 }
 extern "C" JNIEXPORT jint JNICALL
 Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeWrite(        JNIEnv* env, jclass /* 静态方法 */, jlong handle, jbyteArray data,        jint byteOffset, jint byteCount, jint frameBytesIn )
@@ -2801,7 +3676,7 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativePause(
     if( UacStream* s = asStream( handle ); s != nullptr )    
 {
         s->paused.store( true, std::memory_order_release );
-        s->fadeOutBudget.store( kFadePackets, std::memory_order_release );
+        s->fadeOutBudget.store( s->fadePackets(), std::memory_order_release );
         s->fadeOutRequested.store( true, std::memory_order_release );
 // pause 本身让 `refill()` 停下，但已经提交的 URB 还在内核里排着；        
 // 叫醒事件线程让它走回暂停分支，之后就再也不收事件、不重提交了。
@@ -2814,6 +3689,18 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeUacStream_nativeResume
 {
     if( UacStream* s = asStream( handle ); s != nullptr )    
 {
+        if( s->standby )
+        {
+            s->standby = false;
+            s->paused.store( false, std::memory_order_release );
+            std::string why;
+            if( !s->resumeFromStandby( why ))
+            {
+                s->detail = detailStore( s->detail + "✖ 暂停恢复重建失败：" + why + "\n" );
+            }
+            s->pauseCv.notify_all();
+            return;
+        }
         s->paused.store( false, std::memory_order_release );
         s->fadeInRequested.store( true, std::memory_order_release );
         s->pauseCv.notify_all();

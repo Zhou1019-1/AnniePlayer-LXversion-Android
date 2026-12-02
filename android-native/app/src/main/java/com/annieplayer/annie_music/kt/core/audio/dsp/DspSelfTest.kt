@@ -83,8 +83,106 @@ object DspSelfTest {
      * native 库不可用时返回空表 —— 调用方据此显示"不可用"，不要当成"全部通过"。
      */
     fun runAll(cases: List<Case> = CASES): List<Result> {
-        if (!NativeR8bResampler.isAvailable()) return emptyList()
-        return cases.mapNotNull { run(it) }
+        val resampler = if (NativeR8bResampler.isAvailable()) cases.mapNotNull { run(it) } else emptyList()
+        return resampler + listOfNotNull(runLimiter())
+    }
+
+    const val LIMITER_RATE = 48_000
+    private const val LIMITER_CEILING_DB = -1.0
+    private const val LIMITER_TONE_HZ = 1_000.0
+
+    fun runLimiter(rate: Int = LIMITER_RATE): Result? {
+        if (!NativeDsp.isAvailable()) return null
+        val channels = 2
+        val handle = NativeDsp.create(channels)
+        if (handle == 0L) return null
+        return try {
+            NativeDsp.configure(
+                handle,
+                rate,
+                IntArray(0),
+                FloatArray(0),
+                FloatArray(0),
+                FloatArray(0),
+                0f,
+                true,
+            )
+            val frames = rate / 2
+            val amplitude = 2.0
+            val input = sine(LIMITER_TONE_HZ, rate, frames, amplitude, channels)
+            val output = runDsp(handle, input, frames, channels) ?: return null
+            val mono = FloatArray(frames) { output[it * channels] }
+            val settle = rate / 20
+            var peak = 0.0
+            for (i in settle until frames) {
+                val a = abs(mono[i].toDouble())
+                if (a > peak) peak = a
+            }
+            val lead = (rate * 2 / 1000).coerceAtLeast(1)
+            var leadPeak = 0.0
+            for (i in 0 until lead) {
+                val a = abs(mono[i].toDouble())
+                if (a > leadPeak) leadPeak = a
+            }
+            val ceiling = Math.pow(10.0, LIMITER_CEILING_DB / 20.0)
+            val inDb = 20.0 * log10(amplitude)
+            val gainDb = 20.0 * log10(peak.coerceAtLeast(1e-12)) - inDb
+            val thdN = thdPlusNDb(FloatArray(frames - settle) { mono[settle + it] }, rate, LIMITER_TONE_HZ)
+            val peakOk = peak <= ceiling * 1.02
+            val leadOk = leadPeak < 1e-3
+            val floorOk = peak > ceiling * 0.5
+            Result(
+                label = "限幅器 · 前视 2 ms",
+                srcRate = rate,
+                dstRate = rate,
+                toneHz = LIMITER_TONE_HZ,
+                gainDb = gainDb,
+                thdPlusNDb = thdN,
+                rejectDb = 0.0,
+                peak = peak,
+                ok = peakOk && leadOk && floorOk,
+                reason = when {
+                    !peakOk -> "峰值 %.3f 超过天花板 %.3f".format(peak, ceiling)
+                    !leadOk -> "前视延迟不存在（首 2 ms 不是静音）"
+                    !floorOk -> "压得过多（峰值 %.3f）".format(peak)
+                    else -> ""
+                },
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            NativeDsp.release(handle)
+        }
+    }
+
+    private fun runDsp(handle: Long, input: FloatArray, frames: Int, channels: Int): FloatArray? {
+        val out = FloatArray(frames * channels)
+        val chunk = 4096
+        var pos = 0
+        while (pos < frames) {
+            val n = minOf(chunk, frames - pos)
+            val count = n * channels
+            val inBytes = ByteArray(count * 4)
+            for (i in 0 until count) {
+                val bits = java.lang.Float.floatToIntBits(input[pos * channels + i])
+                inBytes[i * 4] = (bits and 0xFF).toByte()
+                inBytes[i * 4 + 1] = ((bits ushr 8) and 0xFF).toByte()
+                inBytes[i * 4 + 2] = ((bits ushr 16) and 0xFF).toByte()
+                inBytes[i * 4 + 3] = ((bits ushr 24) and 0xFF).toByte()
+            }
+            val outBytes = ByteArray(inBytes.size)
+            val written = NativeDsp.processBytes(handle, inBytes, outBytes, n, 4)
+            if (written <= 0) return null
+            for (i in 0 until count) {
+                val bits = (outBytes[i * 4].toInt() and 0xFF) or
+                    ((outBytes[i * 4 + 1].toInt() and 0xFF) shl 8) or
+                    ((outBytes[i * 4 + 2].toInt() and 0xFF) shl 16) or
+                    ((outBytes[i * 4 + 3].toInt() and 0xFF) shl 24)
+                out[pos * channels + i] = Float.fromBits(bits)
+            }
+            pos += n
+        }
+        return out
     }
 
     fun run(case: Case): Result? {

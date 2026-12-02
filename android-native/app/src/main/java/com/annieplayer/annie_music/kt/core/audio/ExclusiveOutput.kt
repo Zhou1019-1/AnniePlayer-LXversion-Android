@@ -136,6 +136,7 @@ internal class ExclusiveOutput(
 
     private var rateWinFrames = -1L
     private var rateWinAtMs = 0L
+    private var rateWarmupUntilMs = 0L
     private var rateProbed = false
     @Volatile internal var measuredRateHz = 0
 
@@ -470,7 +471,10 @@ internal class ExclusiveOutput(
         }
 
         if (!streamRawFrames && playRequested && sampleRate > 0 && !rateProbed) {
-            if (rateWinFrames < 0L) {
+            if (rateWarmupUntilMs == 0L) rateWarmupUntilMs = now + RATE_PROBE_MS
+            if (now < rateWarmupUntilMs) {
+                rateWinFrames = -1L
+            } else if (rateWinFrames < 0L) {
                 if (readNow > 0L) {
                     rateWinFrames = readNow
                     rateWinAtMs = now
@@ -1118,6 +1122,7 @@ internal class ExclusiveOutput(
         lastConsumeMs = android.os.SystemClock.elapsedRealtime()
         rateWinFrames = -1L
         rateWinAtMs = 0L
+        rateWarmupUntilMs = 0L
         rateProbed = false
     }
 

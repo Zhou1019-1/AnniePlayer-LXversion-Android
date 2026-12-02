@@ -16,6 +16,10 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import com.annieplayer.annie_music.kt.core.audio.dsp.NativeUacStream
+import com.annieplayer.annie_music.kt.core.audio.dsp.UacOpenDecision
+import com.annieplayer.annie_music.kt.core.audio.dsp.UacOpenPolicy
+import com.annieplayer.annie_music.kt.core.audio.dsp.UacOpenRequest
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -518,6 +522,7 @@ class MediaPlayerBackend(
 
             // 4) bit-perfect groundwork
             _audioOutput = AudioOutputController(_context)
+            AudioDirectProbe.extraReprobe = { _readUsbDescriptorForPanel() }
             _audioOutput?.onDevicesChanged = change@{
                 // USB 独占 claim/release 接口会让内核驱动回绑/摘除，系统因此看到设备增删。
                 // 那是我方动作的回声，不是我方要响应的事件 —— 不挡住就会
@@ -766,6 +771,54 @@ class MediaPlayerBackend(
      * 按 (输出设备 id) 缓存：`UsbAudioDirect.capabilities` 要开一次 USB 连接再关，
      * 每首歌都做是浪费；设备换了（拔插）由 `onDevicesChanged` 清空缓存。
      */
+    @Volatile
+    private var _usbDescDeviceId = -1
+
+    private val _usbDescExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "annie-usb-desc").apply { isDaemon = true }
+    }
+
+    private val _usbDescBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun _readUsbDescriptorForPanel() {
+        if (!_usbDescBusy.compareAndSet(false, true)) return
+        _usbDescExecutor.execute {
+            runCatching { _readUsbDescriptorBlocking() }
+            _usbDescBusy.set(false)
+        }
+    }
+
+    private fun _readUsbDescriptorBlocking() {        val dev = runCatching {
+            UsbAudioDirect.audioDevices(_context).firstOrNull {
+                UsbAudioDirect.hasPermission(_context, it)
+            }
+        }.getOrNull() ?: return
+        val id = (dev.vendorId shl 16) or (dev.productId and 0xFFFF)
+        if (id == _usbDescDeviceId && AudioDirectProbe.hasUsbDescriptor()) return
+        val caps = runCatching { UsbAudioDirect.capabilities(_context, dev) }.getOrNull() ?: return
+        _usbDescDeviceId = id
+        if (caps != _usbDacCaps) {
+            _usbDacCaps = caps
+            _usbDacCapsDeviceId = _audioOutput?.currentOutputDevice()?.id ?: 0
+        }
+        AudioDirectProbe.recordUsbDescriptor(
+            pcm = caps.pcmRates,
+            raw = caps.rawRates,
+            hasRaw = caps.hasRawAlt,
+        )
+    }
+
+    private fun _deviceFixedRate(route: AudioRoute, halRates: List<Int>, sourceRate: Int): Int {
+        if (route != AudioRoute.usb) return 0
+        val caps = _usbDacCaps
+        val decision = UacOpenPolicy.decide(caps, UacOpenRequest(rate = sourceRate))
+        if (decision is UacOpenDecision.Play && decision.rate != sourceRate) return decision.rate
+        if (caps != null && caps.pcmRates == null && caps.uacVersion <= 1 && halRates.size == 1) {
+            return halRates.first()
+        }
+        return 0
+    }
+
     private fun _refreshUsbDacCaps(): Boolean {
         val out = _audioOutput ?: return false
         if (_effectivePath != SinkKind.usbUac) {
@@ -789,6 +842,13 @@ class MediaPlayerBackend(
         val dev = UsbAudioDirect.audioDevices(_context)
             .firstOrNull { UsbAudioDirect.hasPermission(_context, it) } ?: return false
         val caps = UsbAudioDirect.capabilities(_context, dev)
+        if (caps != null) {
+            AudioDirectProbe.recordUsbDescriptor(
+                pcm = caps.pcmRates,
+                raw = caps.rawRates,
+                hasRaw = caps.hasRawAlt,
+            )
+        }
         val changed = caps != _usbDacCaps
         _usbDacCaps = caps
         _usbDacCapsDeviceId = deviceId
@@ -2656,6 +2716,7 @@ class MediaPlayerBackend(
      */
     private fun _applyOutputPolicy(info: AudioInfo?) {
         val out = _audioOutput ?: return
+        runCatching { _readUsbDescriptorForPanel() }
         val factory = _renderersFactory
         val route = _outputRoute(out)
         // 独占生效时**不请求音频焦点**：独占通路绕开 AudioFlinger，与别的 App 不共享输出，
@@ -3028,6 +3089,7 @@ class MediaPlayerBackend(
             fullChain = localPath.isNotEmpty() && FfmpegLocalRoute.useFullChain(localPath),
             dsdTargetRate = dsdTargetRate,
             rawPassthrough = rawPassthrough,
+            deviceFixedRate = _deviceFixedRate(route, out?.devicePcmRates().orEmpty(), sourceRate),
             exclusiveSink = plannedHead == SinkKind.usbUac || plannedHead == SinkKind.oboe,
             bitExactSink = plannedHead == SinkKind.usbUac,
             exclusiveDepth = caps.exclusiveNativeDepth,

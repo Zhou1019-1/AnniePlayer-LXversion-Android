@@ -191,6 +191,7 @@ internal class UacEngine private constructor(
         val handle = NativeUacStream.open(session.fd, sampleRate, encoding, channels, wireBits)
         if (handle == 0L) {
             RuntimeLog.record("USB", "开流失败 err=${NativeUacStream.lastError()}")
+            publishFailure()
             return 0L
         }
         publishDescribe(handle)
@@ -202,6 +203,7 @@ internal class UacEngine private constructor(
         val handle = NativeUacStream.openRaw(session.fd, sampleRate, channels)
         if (handle == 0L) {
             RuntimeLog.record("USB", "raw DSD 开流失败 err=${NativeUacStream.lastError()}")
+            publishFailure()
             return 0L
         }
         publishDescribe(handle)
@@ -224,6 +226,20 @@ internal class UacEngine private constructor(
         }
     }
 
+    /**
+     * 失败时把 native 累积的诊断逐行记进运行日志。
+     *
+     * 这一步不是"多打点日志"，是**唯一**能分辨三种失败的手段：设备真的拒绝（`SET=-9`）、
+     * 我们把率设给了错实体（`SET=-9` 但换实体后成功）、以及描述符里就没有那个率。
+     * 以前只报 `err=-11`，三种情况长得一模一样。
+     */
+    private fun publishFailure() {
+        NativeUacStream.lastDetail().lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { RuntimeLog.record("USB", it) }
+    }
+
     override fun close(handle: Long) {
         UsbAudioDirect.markSelfChange()
         NativeUacStream.close(handle)
@@ -239,6 +255,7 @@ internal class UacEngine private constructor(
         UsbAudioDirect.markSelfChange()
         if (!NativeUacStream.reopen(handle, sampleRate, encoding, channels, wireBits)) {
             RuntimeLog.record("USB", "换率重建流失败 err=${NativeUacStream.lastError()}")
+            publishFailure()
             return false
         }
         // 重建会选新的 alt：面板必须跟着更新，否则显示的是开流时那一次的快照
@@ -250,6 +267,7 @@ internal class UacEngine private constructor(
         UsbAudioDirect.markSelfChange()
         if (!NativeUacStream.reopenRaw(handle, sampleRate, channels)) {
             RuntimeLog.record("USB", "raw DSD 重建流失败 err=${NativeUacStream.lastError()}")
+            publishFailure()
             return false
         }
         publishDescribe(handle)

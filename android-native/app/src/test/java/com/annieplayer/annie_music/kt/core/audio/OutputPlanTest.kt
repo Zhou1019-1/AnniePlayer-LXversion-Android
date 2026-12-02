@@ -28,6 +28,7 @@ class OutputPlanTest {
         bitPerfectGranted: Boolean = false,
         dsdTargetRate: Int = 0,
         rawPassthrough: Boolean = false,
+        deviceFixedRate: Int = 0,
         canBuild: (Int) -> Boolean = anyRate,
     ): OutputPlan = resolveOutputPlan(
         mode = mode,
@@ -47,6 +48,7 @@ class OutputPlanTest {
         bitPerfectGranted = bitPerfectGranted,
         dsdTargetRate = dsdTargetRate,
         rawPassthrough = rawPassthrough,
+        deviceFixedRate = deviceFixedRate,
         canBuildRate = canBuild,
     )
 
@@ -747,5 +749,56 @@ class OutputPlanTest {
         assertFalse(shouldDither(outDepth = 16, rounds = false))
         assertTrue(shouldDither(outDepth = 16, rounds = true))
         assertFalse(shouldDither(outDepth = 24, rounds = true))
+    }
+
+    @Test
+    fun `固定率设备锁到该率并标记重采样`() {
+        val p = plan(
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            bitPerfectGranted = true,
+            sourceRate = 96_000,
+            sourceDepth = 24,
+            deviceRates = listOf(48_000),
+            deviceFixedRate = 48_000,
+        )
+        assertEquals(48_000, p.sampleRate)
+        assertTrue(p.didResample)
+        assertEquals(OutputTier.ownSrc, p.tier)
+        assertEquals(PLAN_FLOAT_DEPTH, p.bitDepth)
+    }
+
+    @Test
+    fun `源率与固定率相同则保持直通`() {
+        val p = plan(
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            bitPerfectGranted = true,
+            sourceRate = 48_000,
+            sourceDepth = 24,
+            deviceRates = listOf(48_000),
+            deviceFixedRate = 48_000,
+        )
+        assertEquals(0, p.sampleRate)
+        assertFalse(p.didResample)
+        assertEquals(OutputTier.bitPerfect, p.tier)
+    }
+
+    @Test
+    fun `非固定率设备不受影响`() {
+        val p = plan(
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            bitPerfectGranted = true,
+            sourceRate = 96_000,
+            sourceDepth = 24,
+            deviceRates = listOf(44_100, 48_000, 96_000),
+            deviceFixedRate = 0,
+        )
+        assertEquals(0, p.sampleRate)
+        assertEquals(OutputTier.bitPerfect, p.tier)
     }
 }

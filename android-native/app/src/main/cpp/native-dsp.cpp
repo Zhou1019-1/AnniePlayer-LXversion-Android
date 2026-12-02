@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +28,21 @@ struct Biquad {
     bool enabled = false;
 };
 
+struct LimiterState {
+    int lookahead = 0;
+    int writePos = 0;
+    int cap = 0;
+    int head = 0;
+    int tail = 0;
+    long long frame = 0;
+    float gain = 1.0f;
+    float releaseCoef = 0.999f;
+    float ceiling = 0.891251f;
+    std::vector<float> delay;
+    std::vector<float> dqVal;
+    std::vector<long long> dqIdx;
+};
+
 struct TuningState {
     int channels = 2;
     int sampleRate = 44100;
@@ -35,33 +51,93 @@ struct TuningState {
     std::vector<float> z2;
     float preamp = 1.0f;
     bool limiter = false;
+    LimiterState lim;
     std::mutex mutex;
 };
 
-/**
- * `tanh` 的高精度有理近似（Pade [5/4]）。
- *
- * 原实现直接调 `std::tanh`：在 A53 上那是一条 50~100 周期的函数调用，而这个软限幅
- * 是**逐样本**跑的（44.1k × 2ch = 8.8 万次/秒；DSD 抽到 176.4k 时是 35 万次/秒）。
- *
- * 精度：|x| ≤ 3 时与 std::tanh 的差 < 5e-4，代入 `0.7 + 0.3·tanh(...)` 后最大偏差
- * 约 1.5e-4（≈ −76 dBFS）—— 低于 24bit PCM 的量化台阶，听不出差别。
- * 超出 ±8 直接夹到 ±1（此时真值已是 0.99999999）。
- */
-inline float fastTanh(float x) {
-    if (x > 8.0f) return 1.0f;
-    if (x < -8.0f) return -1.0f;
-    const float x2 = x * x;
-    const float x4 = x2 * x2;
-    const float t = x * (x4 + 105.0f * x2 + 945.0f) / (15.0f * x4 + 420.0f * x2 + 945.0f);
-    return t > 1.0f ? 1.0f : (t < -1.0f ? -1.0f : t);
+constexpr int kLimiterLookaheadMs = 2;
+constexpr int kLimiterReleaseMs = 120;
+constexpr double kLimiterCeilingDb = -1.0;
+
+void limiterReset( TuningState& st )
+{
+    LimiterState& lim = st.lim;
+    std::fill( lim.delay.begin(), lim.delay.end(), 0.0f );
+    std::fill( lim.dqVal.begin(), lim.dqVal.end(), 0.0f );
+    std::fill( lim.dqIdx.begin(), lim.dqIdx.end(), -1 );
+    lim.head = 0;
+    lim.tail = 0;
+    lim.writePos = 0;
+    lim.frame = 0;
+    lim.gain = 1.0f;
 }
 
-inline float softLimit(float x) {
-    float ax = std::fabs(x);
-    if (ax <= 0.7f) return x;
-    float sign = x < 0.0f ? -1.0f : 1.0f;
-    return sign * (0.7f + 0.3f * fastTanh((ax - 0.7f) / 0.3f));
+void limiterAlloc( TuningState& st )
+{
+    LimiterState& lim = st.lim;
+    const int want = std::max( 1, st.sampleRate * kLimiterLookaheadMs / 1000 );
+    const size_t wantDelay = static_cast< size_t >( want ) * static_cast< size_t >( st.channels );
+    if( lim.lookahead != want || lim.delay.size() != wantDelay )    
+{
+        lim.lookahead = want;
+        lim.cap = want + 2;
+        lim.delay.assign( wantDelay, 0.0f );
+        lim.dqVal.assign( static_cast< size_t >( lim.cap ), 0.0f );
+        lim.dqIdx.assign( static_cast< size_t >( lim.cap ), -1 );
+        limiterReset( st );    
+}
+    lim.releaseCoef = static_cast< float >( std::exp( -1.0 / ( kLimiterReleaseMs * 0.001 * st.sampleRate )));
+    lim.ceiling = static_cast< float >( std::pow( 10.0, kLimiterCeilingDb / 20.0 ));
+}
+
+void applyLookaheadLimiter( TuningState& st, float* buffer, int total )
+{
+    LimiterState& lim = st.lim;
+    const int channels = st.channels;
+    const int lookahead = lim.lookahead;
+    if( lookahead <= 0 || lim.cap <= 0 || channels <= 0 )    
+{
+        return;
+    
+}
+    const int frames = total / channels;
+    for( int f = 0; f < frames; ++f )    {
+        const int base = f * channels;
+        float peak = 0.0f;
+        for( int ch = 0; ch < channels; ++ch )        {
+            const float a = std::fabs( buffer[ base + ch ] );
+            if( a > peak ) peak = a;
+        
+}
+        while( lim.head != lim.tail )        {
+            const int back = ( lim.tail - 1 + lim.cap ) % lim.cap;
+            if( lim.dqVal[ back ] <= peak ) lim.tail = back;
+            else break;
+        
+}
+        lim.dqVal[ lim.tail ] = peak;
+        lim.dqIdx[ lim.tail ] = lim.frame;
+        lim.tail = ( lim.tail + 1 ) % lim.cap;
+        while( lim.head != lim.tail )        {
+            if( lim.dqIdx[ lim.head ] <= lim.frame - lookahead ) lim.head = ( lim.head + 1 ) % lim.cap;
+            else break;
+        
+}
+        const float windowPeak = lim.dqVal[ lim.head ];
+        const float target = ( windowPeak <= lim.ceiling || windowPeak <= 0.0f )            ? 1.0f : ( lim.ceiling / windowPeak );
+        if( target < lim.gain ) lim.gain = target;
+        else lim.gain = target + ( lim.gain - target ) * lim.releaseCoef;
+        const int dBase = lim.writePos * channels;
+        for( int ch = 0; ch < channels; ++ch )        {
+            const float delayed = lim.delay[ dBase + ch ];
+            lim.delay[ dBase + ch ] = buffer[ base + ch ];
+            buffer[ base + ch ] = delayed * lim.gain;
+        
+}
+        lim.writePos = ( lim.writePos + 1 ) % lookahead;
+        ++lim.frame;
+    
+}
 }
 
 inline int readSample(const uint8_t* p, int encoding) {
@@ -206,15 +282,12 @@ void applyBandsAndGain(TuningState& st, float* buffer, int total) {
     }
 
     const float gain = st.preamp;
-    if (st.limiter) {
-        for (int i = 0; i < total; ++i) {
-            buffer[i] = softLimit(buffer[i] * gain);
-        }
-    } else {
+    if (gain != 1.0f || st.limiter) {
         for (int i = 0; i < total; ++i) {
             buffer[i] *= gain;
         }
     }
+    if (st.limiter) applyLookaheadLimiter(st, buffer, total);
 }
 
 }  // namespace
@@ -254,6 +327,7 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeDsp_configure(
     state->z2.assign(count * state->channels, 0.0f);
     state->preamp = static_cast<float>(std::pow(10.0, preampDb / 20.0));
     state->limiter = limiter == JNI_TRUE;
+    limiterAlloc(*state);
 }
 
 JNIEXPORT void JNICALL
@@ -386,6 +460,7 @@ Java_com_annieplayer_annie_1music_kt_core_audio_dsp_NativeDsp_reset(JNIEnv*, job
     std::lock_guard<std::mutex> lock(state->mutex);
     std::fill(state->z1.begin(), state->z1.end(), 0.0f);
     std::fill(state->z2.begin(), state->z2.end(), 0.0f);
+    limiterReset(*state);
 }
 
 JNIEXPORT void JNICALL

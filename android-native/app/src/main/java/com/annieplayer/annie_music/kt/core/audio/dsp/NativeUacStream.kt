@@ -84,6 +84,16 @@ internal object NativeUacStream {
     /** 只在 [open] 的同一线程有意义（native 侧是 thread_local） */
     fun lastError(): Int = if (available()) runCatching { nativeLastError() }.getOrDefault(0) else -1
 
+    /**
+     * 失败那一次**完整的 native 诊断文本**：描述符摘要、选了哪条 alt、alt 回读结果、
+     * 每一个 `wIndex` 候选的 `SET`/`GET` 返回码、时钟选择器解析结果。
+     *
+     * 为什么必须有它：这些行原本只在成功后由 [describe] 露出来，失败时被丢掉，
+     * 于是失败原因永远只剩一个数字（`err=-11`），没法判断是"设备拒绝"还是"我们发错"。
+     */
+    fun lastDetail(): String =
+        if (available()) runCatching { nativeLastDetail() }.getOrDefault("") else ""
+
     fun write(handle: Long, data: ByteArray, byteOffset: Int, byteCount: Int, frameBytes: Int): Int {
         if (handle == 0L || byteCount <= 0 || frameBytes <= 0) return 0
         return runCatching { nativeWrite(handle, data, byteOffset, byteCount, frameBytes) }
@@ -222,11 +232,14 @@ internal object NativeUacStream {
         val rawRates = (0 until rawCount)
             .map { raw[3 + pcmCount + it] }
             .toSet()
+        val versionIndex = 3 + pcmCount + rawCount
+        val uacVersion = if (raw.size > versionIndex) raw[versionIndex] else 2
         return com.annieplayer.annie_music.kt.core.audio.dsd.UsbDacCaps(
             // 空集 = 设备没声明（UAC2 的速率在 Clock Source 里），按"可以试"处理
             pcmRates = pcm.ifEmpty { null },
             hasRawAlt = hasRaw,
             rawRates = rawRates,
+            uacVersion = uacVersion,
         )
     }
 
@@ -253,6 +266,7 @@ internal object NativeUacStream {
     ): Boolean
     private external fun nativeReopenRaw(handle: Long, wordRate: Int, channels: Int): Boolean
     private external fun nativeLastError(): Int
+    private external fun nativeLastDetail(): String
     private external fun nativeWrite(
         handle: Long,
         data: ByteArray,

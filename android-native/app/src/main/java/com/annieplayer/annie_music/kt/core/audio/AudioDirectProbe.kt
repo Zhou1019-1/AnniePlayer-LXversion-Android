@@ -81,11 +81,13 @@ object AudioDirectProbe {
      * 放在后台线程：探测要真建几十次 `AudioTrack`。
      */
     fun reprobeAsync(onDone: () -> Unit) {
+        val extra = extraReprobe
         val controller = lastController
         Thread({
             cached = null
             _state.value = "未探测"
             republish()
+            runCatching { extra?.invoke() }
             if (controller != null) runCatching { capabilities(controller) }
             runCatching { aaudioLines = probeAaudioSync() }
             android.os.Handler(android.os.Looper.getMainLooper()).post(onDone)
@@ -444,6 +446,35 @@ object AudioDirectProbe {
         republish()
     }
 
+    @Volatile
+    private var usbDescriptorSeen: Boolean = false
+
+    @Volatile
+    private var usbPcmRates: Set<Int>? = null
+
+    @Volatile
+    private var usbRawRates: Set<Int> = emptySet()
+
+    @Volatile
+    private var usbHasRawAlt: Boolean = false
+
+    fun hasUsbDescriptor(): Boolean = usbDescriptorSeen
+
+    @Volatile
+    var extraReprobe: (() -> Unit)? = null
+
+    fun recordUsbDescriptor(
+        pcm: Set<Int>?,
+        raw: Set<Int>,
+        hasRaw: Boolean,
+    ) {
+        usbPcmRates = pcm
+        usbRawRates = raw
+        usbHasRawAlt = hasRaw
+        usbDescriptorSeen = true
+        republish()
+    }
+
     /** 系统 mixer 的位深（16 / 24 / 32）与是否 float，由播放层在探测时写入 */
     @Volatile
     private var mixerDepth: Int = 0
@@ -601,7 +632,23 @@ object AudioDirectProbe {
             if (snapshot.usbStreamLine.isNotEmpty()) {
                 add("USB 流参数" to snapshot.usbStreamLine)
             }
-            add("设备声明采样率" to caps.deviceRates.joinToString(" / ") { fmtRate(it) }.ifEmpty { "无" })
+            add("设备声明采样率（系统 HAL 视角，不是设备能力上限）" to caps.deviceRates.joinToString(" / ") { fmtRate(it) }.ifEmpty { "无" })
+            if (usbDescriptorSeen) {
+                add(
+                    "设备描述符采样率（USB，设备自己写的）" to
+                        (usbPcmRates?.takeIf { it.isNotEmpty() }?.let { set ->
+                            set.sorted().joinToString(" / ") { fmtRate(it) }
+                        } ?: "设备没声明（UAC2 常见：率在时钟源里，见下方 USB 流参数）"),
+                )
+                add(
+                    "raw DSD 通道（描述符）" to if (usbHasRawAlt) {
+                        val rates = usbRawRates.sorted().joinToString(" / ") { fmtRate(it) }
+                        if (rates.isEmpty()) "有（未声明 word 率）" else "有 · $rates"
+                    } else {
+                        "无"
+                    },
+                )
+            }
             // 第 ② 层：真建轨。三态分开写，别让用户把"没探"读成"不支持"。
             run {
                 val claimedHigh = caps.deviceRates.filter { it > AUDIO_FORMAT_MAX_RATE }
@@ -741,7 +788,7 @@ object AudioDirectProbe {
                     append(device.name.ifEmpty { "设备 #${device.id}" })
                     if (device.isUsb) append("（USB）")
                     val rates = deviceRates.joinToString(" / ") { fmtRate(it) }
-                    if (rates.isNotEmpty()) append(" · 声明 $rates")
+                    if (rates.isNotEmpty()) append(" · 系统声明 $rates")
                 }
             },
         )

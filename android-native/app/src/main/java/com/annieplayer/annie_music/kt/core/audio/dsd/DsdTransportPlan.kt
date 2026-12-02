@@ -38,6 +38,8 @@ data class UsbDacCaps(
     val hasRawAlt: Boolean = false,
     /** raw alt 声明的 word 率。空 = 没声明（同样按"可以试"处理） */
     val rawRates: Set<Int> = emptySet(),
+    /** AC 头 `bcdADC` 读出的版本：1 = UAC1.0，2 = UAC2.0（更高版本也按 2 处理） */
+    val uacVersion: Int = 2,
 )
 
 /** 降级原因。文案契约与 [com.annieplayer.annie_music.kt.core.audio.DowngradeReason] 一致：一句原因、一句怎么办。 */

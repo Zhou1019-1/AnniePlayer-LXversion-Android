@@ -28,9 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.annieplayer.annie_music.kt.core.audio.dsp.DspSelfTest
+import com.annieplayer.annie_music.kt.core.diagnostics.DiagnosticsExport
 import com.annieplayer.annie_music.kt.core.diagnostics.RuntimeLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,6 +69,10 @@ fun DiagnosticsSheet(
         val screenH = LocalConfiguration.current.screenHeightDp.dp
         val cap = (screenH * 0.6f - 130.dp).coerceAtLeast(200.dp)
         val scroll = rememberScrollState()
+        val scope = rememberCoroutineScope()
+        val appContext = LocalContext.current.applicationContext
+        var exporting by remember(visible) { mutableStateOf(false) }
+        var exportMsg by remember(visible) { mutableStateOf<String?>(null) }
         Column(Modifier.fillMaxWidth()) {
             // 顶栏：条数 + 刷新 + 清空
             Row(
@@ -81,6 +87,25 @@ fun DiagnosticsSheet(
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f),
                 )
+                Text(
+                    text = "分享",
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable {
+                        if (!exporting) {
+                            exporting = true
+                            exportMsg = null
+                            scope.launch {
+                                val msg = withContext(Dispatchers.IO) {
+                                    DiagnosticsExport.share(appContext)
+                                }
+                                exportMsg = msg
+                                exporting = false
+                            }
+                        }
+                    },
+                )
+                Spacer(Modifier.width(20.dp))
                 Text(
                     text = "刷新",
                     color = Color.White.copy(alpha = 0.8f),
@@ -101,9 +126,16 @@ fun DiagnosticsSheet(
             // ── 数字链路自检 ──
             // 拿**设备上真实的 .so** 跑一遍重采样再量：通带增益 / THD+N / 混叠抑制。
             // 只覆盖数字段；模拟端（DAC、耳放）这里量不到，别把它当整机实测。
+            exportMsg?.let { msg ->
+                Text(
+                    text = msg,
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                )
+            }
             var selfTest by remember(visible) { mutableStateOf<List<DspSelfTest.Result>?>(null) }
             var running by remember(visible) { mutableStateOf(false) }
-            val scope = rememberCoroutineScope()
             LaunchedEffect(visible) {
                 // 每次打开重置，避免上一次的结论被当成这次的
                 if (visible) { selfTest = null; running = false }

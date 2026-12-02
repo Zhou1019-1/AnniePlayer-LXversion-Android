@@ -13,6 +13,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.annieplayer.annie_music.kt.core.audio.dsp.NativeUacStream
+import java.io.File
 
 /**
  * USB 独占的设备侧：找设备、拿授权、把 usbfs fd 交给 native。
