@@ -115,32 +115,60 @@ object LxPluginHost {
     }
 
     /**
+     * 取出真正交给 QuickJS 的正文。
+     *
+     * **顺序不能反**：标识块（`#@安妮音源 vX.Y` / `#@name` …）在加密容器**外面**，永远是明文
+     * （密封工具只加密标识块之后的正文，见解密器 `tools/seal.js`）。所以：
+     *   1. 先按原文 [LxIdentity.parse] 拿 tag/ver/字段；
+     *   2. 加密插件 → 解封出的正文；普通插件 → 剥掉标识块的原文。
+     *
+     * 反过来「先解封再解析」会得到**没有标识块**的正文：`LxIdentity.parse` 认不出安妮独家源
+     * （`exclusive=false`）→ 不下发 `lx.__annieHs` → 插件顶层就抛「未检测到宿主握手参数」，
+     * 表现就是提示宿主校验失败。桌面宿主 `sources-worker.js` 也是这个顺序。
+     */
+    private fun executableScript(scriptRaw: String, ident: LxIdentity.Parsed): String =
+        if (AnnieUnseal.isSealed(scriptRaw)) AnnieUnseal.maybeDecrypt(scriptRaw) else ident.script
+
+    /**
      * 取（或首次创建）该插件的常驻会话 —— 对齐落雪原版「长驻 JS 上下文里 load 一次、之后反复调 handler」。
      *
      * 关键性能点：插件的**顶层代码只跑一次**。混淆插件（javascript-obfuscator 等）的字符串解码器
      * 很贵，之前每次解析都重建实例、重跑一遍顶层，正是"用插件就变慢（混淆插件尤其）"的主因。
      */
-    private suspend fun sessionFor(cacheKey: String, script: String, fileName: String): QuickJs {
+    private suspend fun sessionFor(cacheKey: String, scriptRaw: String, fileName: String): QuickJs {
         sessions[cacheKey]?.let { if (!it.isClosed) return it }
+        // 先按**原文**取身份，再取可执行正文（顺序不能反，见 [executableScript]）
+        val ident = LxIdentity.parse(scriptRaw)
+        val script = executableScript(scriptRaw, ident)
         return sessionCreateLock.withLock {
             sessions[cacheKey]?.let { if (!it.isClosed) return@withLock it }
             val instance = QuickJs.create(Dispatchers.Default)
             val state = LxNativeState()
-            // 安妮独家插件：剥掉文件头 `#@…` 标识块再执行（洛雪类插件原样返回）
-            val ident = LxIdentity.parse(script)
             // 插件加载时 fire-and-forget 的请求失败会产生未捕获 rejection，可能把加载求值打断；
             // 只要它已经 send('inited') 报过 sources，就按成功处理（官方宿主也不会因此判失败）
             val failure = runCatching {
                 instance.installNatives(state)
                 instance.installScriptInfo(script, ident)
                 instance.evaluate<Any?>(LX_PRELUDE, "lx-prelude.js")
-                instance.loadPlugin(cacheKey, ident.script, fileName)
+                instance.loadPlugin(cacheKey, script, fileName)
                 // 注册可能是异步的（插件先 await 心跳再 on(request)，如「章鱼音源特供版」）：
                 // 给最多 2s 窗口，每次 100ms 驱动一次 JS 定时器队列
                 var waited = 0
                 while (!instance.evaluate<Boolean>("globalThis.__lxHandlerReady()") && waited < 2_000) {
                     runCatching { instance.evaluate<Any?>("await new Promise(function(r){ setTimeout(r, 100); })") }
                     waited += 100
+                }
+                // 「handler 已注册」≠「插件可用」：安妮独家音源顶层同步注册 on('request')，但就绪标志
+                // 在 boot() 里 await 心跳之后才置位 —— 这期间来的 musicUrl 会被插件按「宿主心跳未通过」
+                // 拒掉（实测 ~300ms 窗口；「启用后立刻播放 / 启动恢复上次播放」必撞）。
+                // 只对独家/加密插件等 inited：第三方洛雪源不靠它判就绪，等它只会白加延迟。
+                // 上限 3s，兼容 1s+ 才 send('inited') 的慢就绪写法（与桌面 sources-worker.js 语义一致）。
+                if (ident.exclusive || AnnieUnseal.isSealed(scriptRaw)) {
+                    var waitedInit = 0
+                    while (state.initedSourcesJson == null && waitedInit < 3_000) {
+                        runCatching { instance.evaluate<Any?>("await new Promise(function(r){ setTimeout(r, 100); })") }
+                        waitedInit += 100
+                    }
                 }
             }.exceptionOrNull()
             if (state.initedSourcesJson == null) {
@@ -161,16 +189,18 @@ object LxPluginHost {
     }
 
     /** 加载插件并取回它声明的音源；加载失败抛异常（导入时据此判定插件是否可用） */
-    suspend fun inspect(cacheKey: String, script: String, fileName: String): List<LxPluginSource> =
+    suspend fun inspect(cacheKey: String, scriptRaw: String, fileName: String): List<LxPluginSource> =
         withContext(Dispatchers.Default) {
             val state = LxNativeState()
-            val ident = LxIdentity.parse(script)
+            // 先按**原文**取身份，再取可执行正文（顺序不能反，见 [executableScript]）
+            val ident = LxIdentity.parse(scriptRaw)
+            val script = executableScript(scriptRaw, ident)
             val failure = runCatching {
                 quickJs(Dispatchers.Default) {
                     installNatives(state)
                     installScriptInfo(script, ident)
                     evaluate<Any?>(LX_PRELUDE, "lx-prelude.js")
-                    loadPlugin(cacheKey, ident.script, fileName)
+                    loadPlugin(cacheKey, script, fileName)
                     // 少数插件把 inited 放在微任务/定时器里；安妮独家插件要先过本机握手才 send('inited')，
                     // 所以给到 2s 的窗口（每次 100ms 驱动一次 JS 定时器队列），避免被误判「未初始化」
                     var waited = 0
