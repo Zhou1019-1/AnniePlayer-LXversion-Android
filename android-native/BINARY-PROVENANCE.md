@@ -1,7 +1,7 @@
 # 二进制产物与依赖溯源（主程序）
 
-> 生成时间：2026-11-26 · 基线 commit：`9763fcf` · 覆盖 git 跟踪的全部 `.so` / `.jar`，共 15 个文件；资源图片与单测夹具另见 [六之二](#六之二资源图片与单测夹具非-so--jar)。
-> 满足协作规则 §5.2.1：每个文件给出 **来源 / 版本 / SHA256**，自编产物额外给出 **构建脚本 + 补丁集 + 入库 commit**。
+> 生成时间：2026-12-11 · 基线 commit：`05b5f3b` · 覆盖 git 跟踪的全部 `.so` / `.jar`，共 16 个文件；资源图片与单测夹具另见 [六之二](#六之二资源图片与单测夹具非-so--jar)。
+> 满足协作规则 §5.2.1：每个文件给出 **来源 / 版本 / SHA256**；自编产物额外给出 **构建脚本 + 补丁集 + 入库 commit**，源码未入库的（加密容器解封器）注明**源码已私发 owner**。
 > 复核：见文末命令；不一致说明文件被改动但未同步本文件。
 
 ## 一、自编产物（ffmpeg 七件套）
@@ -34,6 +34,23 @@
 - **版本**：`Cargo.toml` 中 `0.3.1`，工具链由 `native/temari/rust-toolchain.toml` 固定
 - **构建脚本**：`native/temari/build-android.ps1`（Windows）/ `build-android.sh`；Gradle 的 `buildTemari` 会在源码变更时自动重编
 - **复核**：重编后比对 SHA256
+
+## 二之二、自编产物（加密容器解封器，源码未入库）
+
+| 文件 | 大小 | SHA256 | 入库 commit |
+|---|---|---|---|
+| `app/src/main/jniLibs/arm64-v8a/libannie_unseal.so` | 638.4 KB | `6efdc38556728f491129f1845102171b7237c247a1be80538661b5efc1154d33` | `b27168d` |
+
+- **来源**：本仓自编。**源码未入库，已私发给 owner**（`unseal-core` crate，另含一份 Android JNI 包装）；
+  需要重编时向作者索取源码与构建脚本，不要拿本清单里的 SHA256 去反推实现
+- **版本**：无对外版本号；产物内可见 `unseal-core` 的内部格式标记 `ver=B`。工具链 rustc 1.84.0
+  （`9fc6b4312 2025-01-07`）、clang 18.0.2（Android NDK r27），依赖 `jni 0.21.1` / `aes 0.8.4` /
+  `zeroize 1.8.1`
+- **许可**：自有代码，随本应用分发
+- **对外接口**：`AnnieUnseal.nativeDecrypt` / `AnnieUnseal.nativeFp` 两个 JNI 符号，Kotlin 侧见
+  `data/source/AnnieUnseal.kt`；装载失败时插件宿主按「解封不可用」处理，不静默降级
+- **复核**：`Get-FileHash -Algorithm SHA256` 比对；`llvm-readelf -d` 的 `DT_NEEDED` 只有
+  `libc.so` 与 `libdl.so`（不依赖 `libc++_shared`，也不依赖应用内其他 .so）
 
 ## 三、抽取的第三方二进制
 
@@ -72,6 +89,7 @@
 | 文件 | 大小 | SHA256 | 入库 commit |
 |---|---|---|---|
 | `app/libs/ffmpeg-kit-audio-8.1.9.jar` | 68.3 KB | `e1058a77e786809070aade9632fdc48b9094226ebab968473cd82fa9fd113076` | `888935a` |
+| `app/src/main/jniLibs/arm64-v8a/libannie_unseal.so` | 638.4 KB | `6efdc38556728f491129f1845102171b7237c247a1be80538661b5efc1154d33` | `b27168d` |
 | `app/src/main/jniLibs/arm64-v8a/libavcodec.so` | 1262.5 KB | `944bfaccf3f9fcfab6a98ec311386f4a3d6f41da8c650abd099acbf69300c2c0` | `c4b43c5` |
 | `app/src/main/jniLibs/arm64-v8a/libavdevice.so` | 9.8 KB | `70d5e7ee279c102f234b8d3027a9a26d719e5e53d50a5a55e85ab75eb3329541` | `c4b43c5` |
 | `app/src/main/jniLibs/arm64-v8a/libavfilter.so` | 164.3 KB | `4282cadca19a998f17c6edfe752a28b259078cd79ee7d5375aa2a086d24d42c4` | `c4b43c5` |

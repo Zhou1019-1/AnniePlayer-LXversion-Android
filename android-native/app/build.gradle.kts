@@ -23,8 +23,8 @@ android {
         applicationId = "com.annieplayer.annie_music.kt"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         // 与 Flutter 工程一致：仅打包 arm64-v8a
         ndk {
             abiFilters += "arm64-v8a"
@@ -238,8 +238,7 @@ dependencies {
     // 为什么值得换：
     //   1. 回调拉模式由 HAL 决定何时要数据，不再需要"阻塞写超时 → sleep 重试"那套；
     //   2. `onErrorAfterClose` 能接住设备拔出/被抢占（现有 `onEngineFailure` 正好对接）；
-    //   3. API 24/25 走 OpenSL ES 后端 —— 我们的 minSdk 就是 24，这是唯一能在
-    //      Android 7 上拿到低延迟轨道的路（AAudio 要 26+）。
+    //   3. `onErrorAfterClose` 之后的重开路径比手写 AAudio 短，设备被抢占时不容易卡死；
     // 明确**不期待**的收益：独占成功率（同一个 HAL profile）、硬件时钟
     //   （`getTimestamp` 在本机 100% 失败，Oboe 也拿不到）。
     //
