@@ -20,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -29,7 +32,11 @@ import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.AppSheet
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.selectableLabel
 import com.annieplayer.annie_music.kt.widgets.SearchBarField
+import com.annieplayer.annie_music.kt.widgets.SelectedStateOff
+import com.annieplayer.annie_music.kt.widgets.SelectedStateOn
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -103,6 +110,12 @@ fun AppleStorefrontSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .a11yRowLabel(
+                                        selectableLabel(
+                                            "${item.name} ${item.code.uppercase()}",
+                                            item.code == current,
+                                        ),
+                                    )
                                     .clickableRipple { onSelect(item.code) }
                                     .padding(horizontal = AppSpacing.sp4, vertical = AppSpacing.sp12),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -124,7 +137,12 @@ fun AppleStorefrontSheet(
                                 )
                                 if (item.code == current) {
                                     Spacer(modifier = Modifier.width(AppSpacing.sp8))
-                                    Text("✓", color = AppColors.white, fontSize = AppFontSize.size13)
+                                    Text(
+                                        text = "✓",
+                                        modifier = Modifier.clearAndSetSemantics { },
+                                        color = AppColors.white,
+                                        fontSize = AppFontSize.size13,
+                                    )
                                 }
                             }
                         }

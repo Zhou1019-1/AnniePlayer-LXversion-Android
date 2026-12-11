@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +55,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -224,6 +227,7 @@ fun LocalLyricImportScreen(
                         .height(48.dp)
                         .clip(RoundedCornerShape(AppRadius.pill))
                         .border(1.dp, AppColors.whiteA15, RoundedCornerShape(AppRadius.pill))
+                        .a11yRowLabel("取消")
                         .clickableRipple(onClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -237,7 +241,13 @@ fun LocalLyricImportScreen(
                         .clip(RoundedCornerShape(AppRadius.pill))
                         .background(if (canImport) AppColors.white else AppColors.whiteA05)
                         .then(
-                            if (canImport) Modifier.clickableRipple { onImport(chosen) } else Modifier,
+                            if (canImport) {
+                                Modifier
+                                    .a11yRowLabel("导入所选")
+                                    .clickableRipple { onImport(chosen) }
+                            } else {
+                                Modifier
+                            },
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -342,17 +352,19 @@ private fun CopyAction(enabled: Boolean, copied: Boolean, onClick: () -> Unit) {
         enabled -> AppColors.textSecondary
         else -> AppColors.white.copy(alpha = 0.22f)
     }
+    val copyLabel = if (copied) "已复制" else "复制"
     Box(
         modifier = Modifier
             .size(28.dp)
             .clip(RoundedCornerShape(AppRadius.pill))
-            .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier),
+            .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier)
+            .semantics { contentDescription = copyLabel },
         contentAlignment = Alignment.Center,
     ) {
         if (copied) {
             Icon(
                 imageVector = Icons.Default.Check,
-                contentDescription = "已复制",
+                contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(15.dp),
             )

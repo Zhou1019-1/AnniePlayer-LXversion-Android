@@ -68,6 +68,7 @@ internal fun resolveOutputPlan(
     dsdTargetRate: Int = 0,
     rawPassthrough: Boolean = false,
     deviceFixedRate: Int = 0,
+    deviceDepth: Int = 0,
     canBuildRate: (Int) -> Boolean = ::platformCanBuildRate,
 ): OutputPlan {
     val tuned = mode == AudioOutputMode.tuned
@@ -118,7 +119,9 @@ internal fun resolveOutputPlan(
     val resampling = sampleRate > 0 && decoded > 0 && sampleRate != decoded
 
     val bitDepth = when {
-        tuned || resampling -> PLAN_FLOAT_DEPTH
+        tuned -> PLAN_FLOAT_DEPTH
+        resampling && deviceDepth in 16..24 -> deviceDepth
+        resampling -> PLAN_FLOAT_DEPTH
         aaudioExclusive && exclusiveSink && !bitExactSink &&
             exclusiveDepth in 16..24 && sourceDepth > exclusiveDepth -> exclusiveDepth
         else -> 0

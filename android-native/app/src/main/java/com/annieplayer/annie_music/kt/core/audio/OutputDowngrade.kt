@@ -12,7 +12,7 @@ enum class DowngradeReason(
     AaudioDenied("本机不支持独占输出", "换设备后自动恢复"),
     AaudioStreamLost("独占流已中断", "已回落到系统输出"),
     DapUnavailable("内置 DAC 直出这条流没开成", "已回落系统输出"),
-    UsbdacUnavailable("usbdac 库这条流没开成", "已退回本机 USB 直连"),
+    UsbdacUnavailable("usbdac 库这条流没开成", "已退回系统输出"),
     BluetoothTakesOver("蓝牙接管了链路", "断开蓝牙后自动恢复"),
 }
 

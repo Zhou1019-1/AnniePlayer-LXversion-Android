@@ -16,12 +16,15 @@ import kotlinx.coroutines.flow.asStateFlow
 /** 多选状态（对齐 Dart `SelectionState`；「待下载」列表面板已随多选操作抽屉一起移除） */
 data class SelectionState(
     val selectedSongs: List<Song> = emptyList(),
+    val selecting: Boolean = false,
 ) {
     /** 局部更新（对齐 Dart `SelectionState.copyWith`；`null` 不覆盖旧值） */
     fun copyWith(
         selectedSongs: List<Song>? = null,
+        selecting: Boolean? = null,
     ): SelectionState = SelectionState(
         selectedSongs = selectedSongs ?: this.selectedSongs,
+        selecting = selecting ?: this.selecting,
     )
 }
 
@@ -33,9 +36,17 @@ class SearchSelectionViewModel : ViewModel() {
     /** 只读状态流 */
     val state: StateFlow<SelectionState> = _state.asStateFlow()
 
+    fun beginSelection() {
+        if (_state.value.selecting) return
+        _state.value = _state.value.copyWith(selecting = true)
+    }
+
     fun addSong(song: Song) {
         if (_state.value.selectedSongs.any { it.id == song.id }) return
-        _state.value = _state.value.copyWith(selectedSongs = _state.value.selectedSongs + song)
+        _state.value = _state.value.copyWith(
+            selectedSongs = _state.value.selectedSongs + song,
+            selecting = true,
+        )
     }
 
     fun removeSong(id: String) {
@@ -53,6 +64,6 @@ class SearchSelectionViewModel : ViewModel() {
     }
 
     fun clearAll() {
-        _state.value = _state.value.copyWith(selectedSongs = emptyList())
+        _state.value = SelectionState()
     }
 }

@@ -32,6 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,7 +55,9 @@ import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -428,6 +433,7 @@ fun LocalTagImportScreen(
                         .height(48.dp)
                         .clip(RoundedCornerShape(AppRadius.pill))
                         .border(1.dp, AppColors.whiteA15, RoundedCornerShape(AppRadius.pill))
+                        .a11yRowLabel("取消")
                         .clickableRipple(onClose),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -441,14 +447,16 @@ fun LocalTagImportScreen(
                         .background(if (selectedCount > 0) AppColors.white else AppColors.whiteA05)
                         .then(
                             if (selectedCount > 0) {
-                                Modifier.clickableRipple {
-                                    onImport(
-                                        applySelection(
-                                            fields, checked, original,
-                                            chosenLyric, includeCover, coverBytes,
-                                        ),
-                                    )
-                                }
+                                Modifier
+                                    .a11yRowLabel("导入所选")
+                                    .clickableRipple {
+                                        onImport(
+                                            applySelection(
+                                                fields, checked, original,
+                                                chosenLyric, includeCover, coverBytes,
+                                            ),
+                                        )
+                                    }
                             } else {
                                 Modifier
                             },
@@ -535,7 +543,15 @@ private fun CoverCell(
                         Modifier
                     },
                 )
-                .then(if (onClick != null) Modifier.clickableRipple(onClick) else Modifier),
+                .then(
+                    if (onClick != null) {
+                        Modifier
+                            .clickableRipple(onClick)
+                            .semantics { contentDescription = if (selected == true) "已选封面 $label" else "选择封面 $label" }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             if (model != null) {
                 AsyncImage(
@@ -547,9 +563,11 @@ private fun CoverCell(
             } else {
                 Text(
                     text = "无",
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clearAndSetSemantics { },
                     color = AppColors.whiteA25,
                     fontSize = AppFontSize.size10,
-                    modifier = Modifier.align(Alignment.Center),
                 )
             }
             if (selected != null) {
@@ -570,7 +588,12 @@ private fun CoverCell(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) {
-                        Text("✓", color = AppColors.surface, fontSize = AppFontSize.size10)
+                        Text(
+                            text = "✓",
+                            modifier = Modifier.clearAndSetSemantics { },
+                            color = AppColors.surface,
+                            fontSize = AppFontSize.size10,
+                        )
                     }
                 }
             }
@@ -723,6 +746,7 @@ private fun ValueBlock(
                 checked = active,
                 onCheckedChange = { if (enabled) onToggle() },
                 enabled = enabled,
+                modifier = Modifier.semantics { contentDescription = label },
                 colors = CheckboxDefaults.colors(
                     checkedColor = AppColors.white,
                     uncheckedColor = AppColors.whiteA25,
@@ -779,7 +803,13 @@ internal fun SegmentChip(text: String, selected: Boolean, enabled: Boolean, onCl
         modifier = Modifier
             .clip(RoundedCornerShape(AppRadius.pill))
             .background(if (selected && enabled) AppColors.whiteA15 else AppColors.whiteA05)
-            .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier)
+            .selectableSegment(
+                label = text,
+                isSelected = selected,
+                onClick = onClick,
+                enabled = enabled,
+                withRipple = true,
+            )
             .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp6),
     ) {
         Text(text = text, color = color, fontSize = AppFontSize.size10, fontWeight = FontWeight.Medium)

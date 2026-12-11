@@ -101,6 +101,9 @@ enum class RouteKind {
     /** Apple「排行榜」区块的「查看全部」页（room） */
     AppleRankRoom,
 
+    /** Apple「流派」卡片点进去的详情页（curator grouping） */
+    AppleGenreDetail,
+
     /** 本地曲库：一级列表页（艺术家 / 专辑 / 文件夹 / 最近添加） */
     LocalSection,
 
@@ -303,6 +306,14 @@ class AppleRankRoomRoute(
 ) : AppRoute {
     override val kind: RouteKind = RouteKind.AppleRankRoom
     override val key: String = "appleRankRoom:${routeSeq.incrementAndGet()}"
+}
+
+class AppleGenreDetailRoute(
+    val curatorId: String,
+    val title: String,
+) : AppRoute {
+    override val kind: RouteKind = RouteKind.AppleGenreDetail
+    override val key: String = "appleGenreDetail:${routeSeq.incrementAndGet()}"
 }
 
 /**
@@ -510,6 +521,7 @@ enum class MultiSelectOrigin {
 enum class HomeSection {
     Recommend,
     Rank,
+    Genres,
 }
 
 /**
@@ -562,8 +574,6 @@ data class PlaylistPickerRequest(
      * 与 ⋮ → 加入到歌单、搜索多选 → 加入到歌单走同一颗面板、同一个层级。
      */
     val playlistPicker: PlaylistPickerRequest? = null,
-    /** 多歌手选择面板是否可见 */
-    val artistPickerVisible: Boolean = false,
     val pickerSong: Song? = null,
     val contactVisible: Boolean = false,
     val updateVisible: Boolean = false,
@@ -652,7 +662,6 @@ data class PlaylistPickerRequest(
         songActionsVisible: Boolean? = null,
     songActionsSong: Song? = null,
         songActionsFromUserPlaylistId: String? = null,
-        artistPickerVisible: Boolean? = null,
         pickerSong: Song? = null,
         contactVisible: Boolean? = null,
         updateVisible: Boolean? = null,
@@ -683,7 +692,6 @@ data class PlaylistPickerRequest(
         songActionsSong = songActionsSong ?: this.songActionsSong,
         songActionsFromUserPlaylistId = songActionsFromUserPlaylistId
             ?: this.songActionsFromUserPlaylistId,
-        artistPickerVisible = artistPickerVisible ?: this.artistPickerVisible,
         pickerSong = pickerSong ?: this.pickerSong,
         contactVisible = contactVisible ?: this.contactVisible,
         updateVisible = updateVisible ?: this.updateVisible,
@@ -796,11 +804,6 @@ class UiViewModel : ViewModel() {
         if (!cur.songActionsVisible) return
         if (cur.songActionsSong?.id != expectId) return
         _state.value = cur.copyWith(songActionsSong = song)
-    }
-
-    /** 多歌手选择面板 */
-    fun setArtistPickerVisible(visible: Boolean) {
-        _state.value = _state.value.copyWith(artistPickerVisible = visible)
     }
 
     fun setContactVisible(visible: Boolean) {
@@ -967,14 +970,18 @@ fun UiState.toOverlayFlags(
      * 它是搜索结果的一种**形态**，不是浮层：返回时先退它、再收搜索态（见 `BACK_RULES`）。
      */
     searchSelection: Boolean = false,
+    playerPortrait: Boolean = false,
+    tuning: Boolean = false,
+    outputCapabilities: Boolean = false,
+    diagnostics: Boolean = false,
 ): OverlayVisibilityFlags = OverlayVisibilityFlags(
     songActions = songActionsVisible,
     multiSelect = multiSelectSheet != null,
     playlistPicker = playlistPicker != null,
-    artistPicker = artistPickerVisible,
     qualityPicker = pickerVisible || extraQualityPicker,
     queue = queueVisible,
     playerOverlay = playerOverlayVisible,
+    playerPortrait = playerPortrait,
     translatePicker = translatePicker,
     cacheClear = cacheClearVisible,
     localDelete = localDeleteTarget != null || localDeleteBatch != null,
@@ -989,6 +996,9 @@ fun UiState.toOverlayFlags(
     appleService = appleServiceVisible,
     localScan = localScanVisible,
     lanRemote = lanRemoteVisible,
+    tuning = tuning,
+    outputCapabilities = outputCapabilities,
+    diagnostics = diagnostics,
     page = pageStack.isNotEmpty(),
     searchSelection = searchSelection,
     searchExpanded = homeSearchExpanded,

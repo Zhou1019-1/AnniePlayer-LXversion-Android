@@ -35,8 +35,10 @@ import com.annieplayer.annie_music.kt.core.audio.specText
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import androidx.compose.ui.semantics.Role
 import com.annieplayer.annie_music.kt.widgets.AppSheet
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 
 /**
  * 播放设备选择面板（播放页右上角入口）。
@@ -99,7 +101,11 @@ private fun AudioDeviceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickableNoRipple(onTap)
+            .selectableSegment(
+                label = device.name.ifEmpty { routeLabel(route) },
+                isSelected = selected,
+                onClick = onTap,
+            )
             .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp14),
         verticalAlignment = Alignment.CenterVertically,
     ) {

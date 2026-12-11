@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -48,6 +47,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -61,6 +63,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppLetterSpacing
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import java.util.Locale
@@ -109,6 +112,7 @@ fun MenuDrawer(
     onContact: () -> Unit,
     modifier: Modifier = Modifier,
     onPcVersion: () -> Unit = {},
+    onProjectRepo: () -> Unit = {},
     lxPluginCount: Int = 0,
     onManageLxPlugins: () -> Unit = {},
     localScanExcluded: Int = 0,
@@ -117,7 +121,7 @@ fun MenuDrawer(
     onCheckUpdate: () -> Unit = {},
 ) {
     // 返回手势：打开时先关抽屉
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "菜单", onBack = onClose)
 
     val slide = animateFloatAsState(
         targetValue = if (visible) 0f else 1f,
@@ -127,16 +131,15 @@ fun MenuDrawer(
     val statusBarTop = with(LocalDensity.current) { WindowInsets.statusBars.getTop(this).toDp() }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val panelWidth = maxWidth * AppSize.drawerWidthFraction
+        val panelWidth = AdaptiveLayout.drawerWidth(maxWidth)
 
         // ── 遮罩：只吞点击，**不关闭**（退出只走返回手势 / 标题栏「×」） ──
-        // `clickableNoRipple` 必须保留：吃掉触摸、阻止点击穿透到下层页面。
         if (visible) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(AppColors.black54)
-                    .clickableNoRipple { },
+                    .swallowTouches().blockTouches(),
             )
         }
 
@@ -150,13 +153,11 @@ fun MenuDrawer(
                 // 抽屉铺满整个窗口（宿主不再统一内缩）：状态栏高度由自己补 → 标题与搜索页
                 // 「安妮音乐盒」落在同一水平线（两边都是「状态栏 + 40dp」起始）。
                 .padding(top = statusBarTop + AppSpacing.sp40)
-                // 吸收列表区空白点击（等价 Flutter ListView 的 opaque 命中行为）
-                .clickableNoRipple { }
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = AppSpacing.sp20,
                     end = AppSpacing.sp20,
-                    bottom = AppSpacing.sheetBottomInset,
+                    bottom = AdaptiveLayout.sheetBottomInset(),
                 ),
         ) {
             // ── 标题行（对齐 Flutter `menu_drawer.dart:89-114`）──
@@ -337,6 +338,12 @@ fun MenuDrawer(
             // ── 关于 ──
             MenuDrawerSectionLabel(text = "关于")
             MenuDrawerRow(
+                label = "项目地址",
+                onTap = onProjectRepo,
+                subtitle = "上游仓库 GitHub",
+                icon = { MenuDrawerGlobeIcon(tint = AppColors.glyphStrong) },
+            )
+            MenuDrawerRow(
                 label = "安妮播放器pc版",
                 onTap = onPcVersion,
                 subtitle = "Windows 桌面版",
@@ -455,6 +462,9 @@ private fun MenuDrawerRow(
             .padding(bottom = AppSpacing.sp12)
             .clip(RoundedCornerShape(AppRadius.card))
             .background(AppColors.whiteA03)
+            .clearAndSetSemantics {
+                contentDescription = if (subtitle.isNullOrBlank()) label else "$label，$subtitle"
+            }
             .clickableNoRipple(onTap)
             .padding(AppSpacing.sp16),
         verticalAlignment = Alignment.CenterVertically,
@@ -508,6 +518,7 @@ private fun MenuDrawerSwitchRow(
             .padding(bottom = AppSpacing.sp12)
             .clip(RoundedCornerShape(AppRadius.card))
             .background(AppColors.whiteA03)
+            .switchRowSemantics(label = label, subtitle = subtitle, checked = checked)
             .clickableNoRipple { onCheckedChange(!checked) }
             .padding(start = AppSpacing.sp16, top = AppSpacing.sp10, end = AppSpacing.sp12, bottom = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,
@@ -536,6 +547,7 @@ private fun MenuDrawerSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = Modifier.clearAndSetSemantics { },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = AppColors.background,
                 checkedTrackColor = AppColors.white,
@@ -582,6 +594,7 @@ private fun MenuDrawerSaveLocationCard(
                 Box(
                     modifier = Modifier
                         .clickableNoRipple(onClear)
+                        .semantics { contentDescription = "清除保存位置" }
                         .padding(AppSpacing.sp4),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -607,6 +620,7 @@ private fun MenuDrawerSaveLocationCard(
             modifier = Modifier
                 .clip(RoundedCornerShape(AppRadius.r8))
                 .background(AppColors.primary.copy(alpha = 0.15f))
+                .a11yRowLabel("选择下载目录")
                 .clickableNoRipple(onPick)
                 .padding(vertical = AppSpacing.sp8, horizontal = AppSpacing.sp12),
             verticalAlignment = Alignment.CenterVertically,

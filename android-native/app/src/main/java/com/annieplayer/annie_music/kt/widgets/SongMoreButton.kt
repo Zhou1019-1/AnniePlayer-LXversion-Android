@@ -9,6 +9,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
@@ -29,6 +31,7 @@ fun SongMoreButton(
     Box(
         modifier = modifier
             .clickableNoRipple(onClick)
+            .semantics { contentDescription = "歌曲操作" }
             .padding(AppSpacing.sp4),
         contentAlignment = Alignment.Center,
     ) {

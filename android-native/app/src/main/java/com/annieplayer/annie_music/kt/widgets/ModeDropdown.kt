@@ -49,6 +49,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -159,6 +164,7 @@ fun ModeDropdown(
                         AppSize.detailDownloadBarHeight.roundToPx()
                     },
                     panelWidth = AppSize.dropdownPanelWidth,
+                    a11yTitle = "搜索模式选项",
                 ) {
                     ModeDropdownPanelItems(mode = mode, onSelect = onSelect)
                 }
@@ -178,6 +184,7 @@ private fun ModeDropdownPanelItems(mode: ModeDropdownMode, onSelect: (ModeDropdo
     // 进场开关：组合完成后的下一帧置 true → 触发每项自己的错峰进入动画
     var itemsShown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { itemsShown = true }
+    val view = LocalView.current
 
     for ((index, option) in ModeDropdownMode.entries.withIndex()) {
         AnimatedVisibility(
@@ -200,7 +207,10 @@ private fun ModeDropdownPanelItems(mode: ModeDropdownMode, onSelect: (ModeDropdo
             ModeDropdownPanelItem(
                 option = option,
                 active = option == mode,
-                onTap = { onSelect(option) },
+                onTap = {
+                    view.announceForAccessibility("已选中 ${option.label}")
+                    onSelect(option)
+                },
             )
         }
     }
@@ -224,6 +234,10 @@ private fun ModeDropdownTrigger(label: String, open: Boolean, onToggle: () -> Un
             // 透出来的永远是紫、不是下面的背景，pill 变成一块实心色块 —— 和底栏当初
             // 犯的是同一个错（见 `AppBottomBar.BottomBarGlass` 的文件头）。
             .glassPanel(shape = RoundedCornerShape(AppRadius.pill))
+            .clearAndSetSemantics {
+                contentDescription = "搜索模式，当前 $label"
+                if (open) stateDescription = ExpandedStateOn
+            }
             .clickableRipple(onToggle)
             .padding(horizontal = AppSpacing.sp16),
         verticalAlignment = Alignment.CenterVertically,
@@ -325,7 +339,12 @@ private fun ModeDropdownPanelItem(
                     cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
                 )
             }
-            .clickableRipple(onTap)
+            .selectableSegment(
+                label = option.label,
+                isSelected = active,
+                onClick = onTap,
+                withRipple = true,
+            )
             .padding(vertical = AppSpacing.sp10, horizontal = AppSpacing.sp12),
         verticalAlignment = Alignment.CenterVertically,
     ) {

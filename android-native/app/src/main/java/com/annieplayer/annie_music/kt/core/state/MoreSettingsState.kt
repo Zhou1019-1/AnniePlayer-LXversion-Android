@@ -136,7 +136,6 @@ object MoreSettings {
     fun playbackPolicy(): PlaybackPolicy = PlaybackPolicy(
         usbExclusive = _usbExclusive.value,
         aaudioExclusive = _aaudioExclusive.value,
-        usbdacDirect = _usbdacDirect.value,
         toggles = _outputToggles.value,
         tuningEngine = _tuningEngine.value,
     )
@@ -413,16 +412,6 @@ object MoreSettings {
     fun setUsbExclusive(on: Boolean) {
         _usbExclusive.value = on
         persistMatrix()
-    }
-
-    private val _usbdacDirect = MutableStateFlow(true)
-
-    val usbdacDirectFlow: StateFlow<Boolean> = _usbdacDirect.asStateFlow()
-
-    val usbdacDirect: Boolean get() = _usbdacDirect.value
-
-    fun setUsbdacDirect(on: Boolean) {
-        _usbdacDirect.value = on
     }
 
     /** 改通路的开关。两个开关各管一摊（只有和自己通路相关的那个会生效）。 */

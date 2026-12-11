@@ -1,7 +1,10 @@
 package com.annieplayer.annie_music.kt.features.player
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -57,6 +60,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -81,16 +88,14 @@ import com.annieplayer.annie_music.kt.ui.theme.AppLineHeight
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppShadow
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import com.annieplayer.annie_music.kt.widgets.SwitchStateOff
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.SwitchStateOn
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.StateFlow
 
-/** 当前行左上角定位系数（Flutter：顶部留白 18% 屏高、当前行停在 -2% 屏高处） */
-private const val PlayerLyricTopInsetFraction = 0.18f
-private const val PlayerLyricTargetFraction = 0.02f
-
-/** 未测量行的平均高度兜底（Flutter `_averageLineHeight` 无数据时回退 50） */
 private const val PlayerLyricFallbackLineHeightDp = 50f
 
 /** 当前行底色（Flutter `${primaryColor}12`，alpha 18/255） */
@@ -104,7 +109,7 @@ private const val PlayerLyricRescrollThresholdPx = 8f
  *
  * 关键行为：
  * - 逐行高亮 + 400ms 淡入（拖动中即时切换），当前行带主色辉光与左侧 3dp 高亮竖线。
- * - 翻译行 200ms 淡入淡出，透明度 = 行透明度 × 翻译开关。
+ * - 翻译行 200ms 淡入淡出；关闭翻译时不参与组合，不留空行高度。
  * - 自动滚动：行高按索引实测（未测量按已测平均估算），首次定位直接跳转，
  *   之后 550ms + easeOutCubic 平滑滚动；用户手指拖拽期间暂停，松手后停留原地，
  *   直到高亮行真正变化（歌曲推进 / seek）才恢复自动跟随。
@@ -131,6 +136,7 @@ fun PlayerLyricsView(
     fontScale: Float,
     primary: Color,
     viewportHeight: Dp,
+    keepTopGap: Boolean = true,
     onSeek: (Double) -> Unit,
     onOpenFontScale: () -> Unit,
     onToggleTranslation: () -> Unit = {},
@@ -138,6 +144,7 @@ fun PlayerLyricsView(
     onToggleWordByWord: () -> Unit = {},
     /** 当前高亮行索引回写宿主（对齐 Flutter `setCurrentLineIndex`；宿主应接到 `UiViewModel::setCurrentLineIndex`） */
     onLineIndexChange: (Int) -> Unit = {},
+    showSettingsButton: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val lines = remember(lyric, tlyric, wordLyric) {
@@ -176,11 +183,14 @@ fun PlayerLyricsView(
     }
 
     val avgLinePx = remember(density) { with(density) { PlayerLyricFallbackLineHeightDp.dp.toPx() } }
-    val topInsetPx = remember(density, viewportHeight) {
-        with(density) { (viewportHeight * PlayerLyricTopInsetFraction).toPx() }
+    val lyricInsets = remember(viewportHeight, keepTopGap) {
+        playerLyricInsets(viewportHeight, keepTopGap)
     }
-    val targetInsetPx = remember(density, viewportHeight) {
-        with(density) { (viewportHeight * PlayerLyricTargetFraction).toPx() }
+    val topInsetPx = remember(lyricInsets, density) {
+        with(density) { lyricInsets.topInset.toPx() }
+    }
+    val targetInsetPx = remember(lyricInsets, density) {
+        with(density) { lyricInsets.activeInset.toPx() }
     }
     val glowBlurPx = remember(density) { with(density) { AppShadow.blur3xl.toPx() } }
 
@@ -288,8 +298,8 @@ fun PlayerLyricsView(
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = viewportHeight * PlayerLyricTopInsetFraction),
+            modifier = Modifier.fillMaxSize().padding(top = lyricInsets.topGap),
+            contentPadding = PaddingValues(vertical = lyricInsets.topInset),
         ) {
             itemsIndexed(items = lines, key = { index, _ -> index }) { index, line ->
                 PlayerLyricLine(
@@ -317,22 +327,24 @@ fun PlayerLyricsView(
         }
 
         // 设置按钮（右上角 32 圆形，white 0.06 底）
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = AppSpacing.sp8, end = AppSpacing.sp16)
-                .size(PlayerSize32)
-                .clip(CircleShape)
-                .background(AppColors.whiteA06)
-                .clickableNoRipple { onOpenFontScale() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Settings,
-                contentDescription = "歌词设置",
-                tint = AppColors.white,
-                modifier = Modifier.size(AppIconSize.icon20),
-            )
+        if (showSettingsButton) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = AppSpacing.sp8, end = AppSpacing.sp16)
+                    .size(PlayerSize32)
+                    .clip(CircleShape)
+                    .background(AppColors.whiteA06)
+                    .clickableNoRipple { onOpenFontScale() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "歌词设置",
+                    tint = AppColors.white,
+                    modifier = Modifier.size(AppIconSize.icon20),
+                )
+            }
         }
 
         // 翻译：圆形开关 + 右侧语言箭头（仅当接口确实给出译文语言时才显示箭头）
@@ -350,6 +362,10 @@ fun PlayerLyricsView(
                         .background(
                             if (showTranslation) Color.White.copy(alpha = 0.18f) else AppColors.whiteA06,
                         )
+                        .clearAndSetSemantics {
+                            contentDescription = "歌词翻译"
+                            stateDescription = if (showTranslation) SwitchStateOn else SwitchStateOff
+                        }
                         .clickableNoRipple { onToggleTranslation() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -410,14 +426,6 @@ private fun PlayerLyricLine(
         animationSpec = tween(durationMillis = fadeDuration, easing = AppEasing.easeInOut),
         label = "playerLyricOpacity",
     )
-    val translationFade by animateFloatAsState(
-        targetValue = if (showTranslation) 1f else 0f,
-        animationSpec = tween(durationMillis = AppDuration.lyricTranslationFade, easing = AppEasing.linear),
-        label = "playerLyricTranslationFade",
-    )
-
-    // 逐字上色（AnnotatedString）：天然跟随自动换行，不像「横向裁切」那样在两行文本上被一刀切。
-    // 只有当前行做，其它行用纯文本，避免无谓开销。
     val karaoke = showWordByWord && isActive && line.words.isNotEmpty()
     val lineStyle = TextStyle(
         color = AppColors.white,
@@ -436,6 +444,9 @@ private fun PlayerLyricLine(
         modifier = Modifier
             .fillMaxWidth()
             .clickableNoRipple { onSeek(line.time) }
+            .a11yRowLabel(
+                listOf(line.text, if (isActive) "当前行" else "").filter { it.isNotBlank() }.joinToString("，"),
+            )
             .onGloballyPositioned { coordinates -> onHeight(coordinates.size.height.toFloat()) }
             .drawBehind {
                 // 当前行左侧高亮竖线（Flutter：Positioned(left:24, top:12, bottom:12, width:3)）。
@@ -480,11 +491,27 @@ private fun PlayerLyricLine(
             }
             val translation = line.translation
             if (translation != null) {
-                Text(
-                    text = translation,
-                    style = translationStyle,
-                    modifier = Modifier.fillMaxWidth().playerAlphaLocal(lineOpacity * translationFade),
-                )
+                AnimatedVisibility(
+                    visible = showTranslation,
+                    enter = fadeIn(
+                        animationSpec = tween(
+                            durationMillis = AppDuration.lyricTranslationFade,
+                            easing = AppEasing.linear,
+                        ),
+                    ),
+                    exit = fadeOut(
+                        animationSpec = tween(
+                            durationMillis = AppDuration.lyricTranslationFade,
+                            easing = AppEasing.linear,
+                        ),
+                    ),
+                ) {
+                    Text(
+                        text = translation,
+                        style = translationStyle,
+                        modifier = Modifier.fillMaxWidth().playerAlphaLocal(lineOpacity),
+                    )
+                }
             }
         }
 

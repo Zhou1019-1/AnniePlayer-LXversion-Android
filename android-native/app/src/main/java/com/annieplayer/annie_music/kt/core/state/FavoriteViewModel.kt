@@ -301,4 +301,11 @@ class FavoriteViewModel : ViewModel() {
         FavoriteStore.removeSongsFromUserPlaylist(playlistId, songs)
         reload()
     }
+
+    /** 重排（多选态左侧手柄拖动）：一次写库 + 一次 reload */
+    fun reorderUserPlaylist(playlistId: String, displayedSongs: List<Song>) {
+        if (displayedSongs.isEmpty()) return
+        FavoriteStore.reorderUserPlaylist(playlistId, displayedSongs)
+        reload()
+    }
 }

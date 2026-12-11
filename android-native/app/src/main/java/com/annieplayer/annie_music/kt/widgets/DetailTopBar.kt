@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -42,7 +44,16 @@ internal fun DetailTopBar(
     /** 返回箭头**右边**的图标动作（自建歌单的「删除整份歌单」用它，徽标紧贴返回键） */
     leading: (@Composable RowScope.() -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
+    /**
+     * 进页播报的整句；`null` 时退回「已打开[title]」。
+     *
+     * 实体详情页（专辑 / 歌手 / 歌单）要报的是**实体**，而 [title] 是顶栏显示的那行字
+     * （专辑页根本不显示标题、歌手页显示的是「全部单曲」这类子标签），两者不是一回事，
+     * 所以这里单开一个入参，不拿 [title] 顶。
+     */
+    announceAs: String? = null,
 ) {
+    AnnounceText(announceAs ?: title?.takeIf { it.isNotBlank() }?.let { "已打开$it" })
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -59,6 +70,7 @@ internal fun DetailTopBar(
         Box(
             modifier = Modifier
                 .clickableRipple(onClose)
+                .semantics { contentDescription = "返回" }
                 .padding(AppSpacing.sp4),
             contentAlignment = Alignment.Center,
         ) {
@@ -120,9 +132,15 @@ internal fun SelectModeActions(
     onToggleSelectMode: () -> Unit,
     accent: Color = AppColors.white,
     palette: ColorPalette? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
+    SelectionModeAnnouncement(selectMode)
     val fill = palette?.let { selectPillFill(it) }
     if (selectMode) {
+        if (leading != null) {
+            leading()
+            Spacer(modifier = Modifier.width(AppSpacing.sp8))
+        }
         HeaderPillButton(
             label = if (selectedAll) "取消全选" else "全选",
             onClick = onToggleSelectAll,

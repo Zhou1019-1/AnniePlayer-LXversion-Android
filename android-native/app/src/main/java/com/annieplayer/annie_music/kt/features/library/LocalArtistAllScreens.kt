@@ -49,6 +49,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.CoverPaletteBackdrop
 import com.annieplayer.annie_music.kt.widgets.MultiSelectHeaderActions
 import com.annieplayer.annie_music.kt.widgets.ResumePlayingPill
+import com.annieplayer.annie_music.kt.widgets.pageEnteredLabel
 import com.annieplayer.annie_music.kt.widgets.rememberCoverPalette
 import com.annieplayer.annie_music.kt.widgets.rememberPlayingRowVisible
 import com.annieplayer.annie_music.kt.widgets.shortScrollbar
@@ -165,6 +166,7 @@ fun LocalArtistSongsScreen(
             LocalDetailTopBar(
                 title = "全部歌曲",
                 count = "${ordered.size} 首",
+                announceAs = pageEnteredLabel("歌手", artistName),
                 onClose = onClose,
                 trailing = {
                     MultiSelectHeaderActions(
@@ -187,6 +189,7 @@ fun LocalArtistSongsScreen(
             LocalSortRow(
                 hint = "共 ${ordered.size} 首 · $artistName",
                 sortLabel = sort.label,
+                sortNextLabel = sort.next().label,
                 onCycleSort = {
                     val next = sort.next()
                     pref.setMode(next.name, next.defaultAscending)
@@ -220,10 +223,7 @@ fun LocalArtistSongsScreen(
                         onLongPress = if (selectedIds.contains(t.id)) {
                             null
                         } else {
-                            {
-                                if (!selectMode) selectMode = true
-                                toggleSelect(t.id)
-                            }
+                            { if (!selectMode) selectMode = true }
                         },
                     )
                 }
@@ -358,11 +358,13 @@ fun LocalArtistAlbumsScreen(
             LocalDetailTopBar(
                 title = "全部专辑",
                 count = "${ordered.size} 张",
+                announceAs = pageEnteredLabel("歌手", artistName),
                 onClose = onClose,
             )
             LocalSortRow(
                 hint = "共 ${ordered.size} 张 · $artistName",
                 sortLabel = sort.label,
+                sortNextLabel = sort.next().label,
                 onCycleSort = {
                     val next = sort.next()
                     pref.setMode(next.name, next.defaultAscending)

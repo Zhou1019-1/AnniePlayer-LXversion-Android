@@ -22,6 +22,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -91,12 +95,23 @@ fun SearchBarField(
                 cursorBrush = SolidColor(AppColors.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = hint },
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = hint,
+                                modifier = Modifier.clearAndSetSemantics { },
+                                color = AppColors.textDisabled,
+                                fontSize = AppFontSize.base,
+                            )
+                        }
+                        inner()
+                    }
+                },
             )
-            // 占位提示（输入为空时）
-            if (value.isEmpty()) {
-                Text(text = hint, color = AppColors.textDisabled, fontSize = AppFontSize.base)
-            }
         }
 
         // ── 清除按钮（仅有内容时） ──
@@ -104,6 +119,7 @@ fun SearchBarField(
             Box(
                 modifier = Modifier
                     .clickableRipple { onValueChange("") }
+                    .semantics { contentDescription = "清空搜索" }
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -115,7 +131,8 @@ fun SearchBarField(
         Box(
             modifier = Modifier
                 .size(height)
-                .clickableRipple(onSubmit),
+                .clickableRipple(onSubmit)
+                .semantics { contentDescription = "搜索" },
             contentAlignment = Alignment.Center,
         ) {
             // 放大镜改为自绘线条家族（与主页搜索入口同形；笔重 2dp 等效、圆头端点），

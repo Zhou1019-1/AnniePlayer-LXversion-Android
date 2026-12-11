@@ -25,6 +25,7 @@ dependencyResolutionManagement {
 
 plugins {
     id("com.android.application") version "9.1.0" apply false
+    id("com.android.library") version "9.1.0" apply false
     id("org.jetbrains.kotlin.android") version "2.4.0" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.0" apply false
     // kotlinx.serialization 编译器插件（版本必须与 Kotlin 一致）
@@ -33,3 +34,4 @@ plugins {
 
 rootProject.name = "annie-music-kt"
 include(":app")
+include(":usbdac-lib")

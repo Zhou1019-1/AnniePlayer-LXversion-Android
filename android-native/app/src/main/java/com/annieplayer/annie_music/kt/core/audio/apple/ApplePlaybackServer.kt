@@ -274,10 +274,8 @@ object ApplePlaybackServer {
                 currentPlayback = early
                 runCatching { onInfoReady?.invoke(early) }
             }
-            // `:v2` 是本轮「流式播放也修 ALAC 帧尾保留位」的缓存版本号：
-            // v1 缓存里存的是未修正的明文，ffmpeg 会拒帧，直接换 key 让旧数据失效。
             cachePrefix = "apple:" + song.id.removePrefix("apple:") + ":" +
-                (variant.tier?.cacheTag ?: variant.kind.name.lowercase()) + ":v2"
+                (variant.tier?.cacheTag ?: variant.kind.name.lowercase()) + ":v3"
 
             // init 分片与所有 key 模板互不依赖，并发发出。
             // 串行时这一段 = init(0.5s) + key1(2s) + key2(2s) ≈ 4.5s，是切歌卡顿的主因；

@@ -41,6 +41,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -58,12 +62,17 @@ import com.annieplayer.annie_music.kt.data.sources.common.RankQuery
 import com.annieplayer.annie_music.kt.data.local.LocalLibraryStore
 import com.annieplayer.annie_music.kt.data.local.LocalTrackMeta
 import com.annieplayer.annie_music.kt.data.sources.lyric.LrclibHit
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.SearchBarMagnifierGlyph
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.songRowA11yLabel
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.SelectableSegment
+import com.annieplayer.annie_music.kt.widgets.hideWhenPageSheetOpen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -138,7 +147,9 @@ fun LocalMetadataSearchScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         LocalStaticBackdrop(modifier = Modifier.fillMaxSize())
-        Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+        Column(
+            modifier = Modifier.fillMaxSize().systemBarsPadding().hideWhenPageSheetOpen(),
+        ) {
             LocalDetailTopBar(
                 title = if (mode == MetadataSearchMode.Lyric) "搜索歌词" else "搜索元数据",
                 onClose = onClose,
@@ -206,6 +217,7 @@ fun LocalMetadataSearchScreen(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(RoundedCornerShape(AppRadius.pill))
+                                .clearAndSetSemantics { contentDescription = "清空搜索词" }
                                 .clickableRipple { state.keyword = "" },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -242,22 +254,12 @@ fun LocalMetadataSearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (t in MetadataTab.entries) {
-                    val selected = state.tab == t
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(AppRadius.pill))
-                            .background(if (selected) AppColors.white12 else AppColors.whiteA03)
-                            .clickableRipple { state.selectTab(t) }
-                            .padding(horizontal = AppSpacing.sp14, vertical = AppSpacing.sp8),
-                    ) {
-                        Text(
-                            text = t.label,
-                            color = if (selected) AppColors.textPrimary else AppColors.textSecondary,
-                            fontSize = AppFontSize.size15,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                        )
-                    }
+                    SelectableSegment(
+                        label = t.label,
+                        isSelected = state.tab == t,
+                        onClick = { state.selectTab(t) },
+                        withRipple = true,
+                    )
                 }
             }
 
@@ -334,7 +336,7 @@ fun LocalMetadataSearchScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                     top = AppSpacing.sp4,
-                                    bottom = AppSpacing.sheetBottomInset,
+                                    bottom = AdaptiveLayout.sheetBottomInset(),
                                 ),
                             ) {
                                 items(rows, key = { it.key }) { row ->
@@ -402,7 +404,9 @@ private fun MetadataEmptyScaffold(
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         LocalStaticBackdrop(modifier = Modifier.fillMaxSize())
-        Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+        Column(
+            modifier = Modifier.fillMaxSize().systemBarsPadding().hideWhenPageSheetOpen(),
+        ) {
             LocalDetailTopBar(title = "搜索元数据", onClose = onClose)
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Text(message, color = AppColors.textTertiary, fontSize = AppFontSize.base)
@@ -422,6 +426,11 @@ private fun LrclibRow(hit: LrclibHit, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .a11yRowLabel(
+                listOf(hit.title, hit.artist, hit.album)
+                    .filter { it.isNotBlank() }
+                    .joinToString("，"),
+            )
             .clickableRipple(onClick)
             .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp8),
         verticalAlignment = Alignment.CenterVertically,
@@ -501,6 +510,7 @@ private fun MetadataResultRow(song: Song, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .a11yRowLabel(songRowA11yLabel(song.title, song.artist, song.album))
             .clickableRipple(onClick)
             .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp8),
         verticalAlignment = Alignment.CenterVertically,

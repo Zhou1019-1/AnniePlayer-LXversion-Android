@@ -30,6 +30,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,6 +79,9 @@ fun AppleCountryButton(
         }
     }
 
+    val currentName = storefronts.firstOrNull { it.code.equals(code, ignoreCase = true) }?.name.orEmpty()
+    val countryLabel = countryPickerLabel(currentName, code)
+
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
@@ -83,20 +91,31 @@ fun AppleCountryButton(
                     expanded = true
                     onOpen()
                 }
+                .semantics {
+                    contentDescription = countryLabel
+                    stateDescription = if (expanded) ExpandedStateOn else ExpandedStateOff
+                }
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = code.uppercase(),
+                modifier = Modifier.clearAndSetSemantics { },
                 color = AppColors.white,
                 fontSize = AppFontSize.sm,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(modifier = Modifier.width(4.dp))
-            Text(text = "▾", color = AppColors.white54, fontSize = AppFontSize.sm)
+            Text(
+                text = "▾",
+                modifier = Modifier.clearAndSetSemantics { },
+                color = AppColors.white54,
+                fontSize = AppFontSize.sm,
+            )
         }
 
         if (expanded) {
+            ExpandAnnouncement(expanded, "地区列表")
             val y = with(LocalDensity.current) { 44.dp.roundToPx() }
             Popup(
                 alignment = Alignment.TopEnd,
@@ -111,6 +130,7 @@ fun AppleCountryButton(
                     modifier = Modifier
                         .width(264.dp)
                         .heightIn(max = 470.dp)
+                        .semantics { paneTitle = "地区选择" }
                         .background(AppColors.surface, RoundedCornerShape(AppRadius.r16))
                         .border(1.dp, AppColors.whiteA06, RoundedCornerShape(AppRadius.r16))
                         .padding(10.dp),
@@ -128,12 +148,14 @@ fun AppleCountryButton(
                             .height(36.dp)
                             .background(AppColors.whiteA05, RoundedCornerShape(AppRadius.r10))
                             .padding(horizontal = 10.dp)
-                            .focusRequester(focusRequester),
+                            .focusRequester(focusRequester)
+                            .semantics { contentDescription = "搜索地区" },
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
                                 if (query.isEmpty()) {
                                     Text(
                                         text = "搜索国家/地区",
+                                        modifier = Modifier.clearAndSetSemantics { },
                                         color = AppColors.textDisabled,
                                         fontSize = AppFontSize.base,
                                     )
@@ -182,6 +204,10 @@ fun AppleCountryButton(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .semantics(mergeDescendants = true) {
+                                            stateDescription =
+                                                if (item.code == code) SelectedStateOn else SelectedStateOff
+                                        }
                                         .clickable {
                                             expanded = false
                                             query = ""
@@ -197,7 +223,12 @@ fun AppleCountryButton(
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (item.code == code) {
-                                        Text("✓", color = AppColors.primary, fontSize = AppFontSize.base)
+                                        Text(
+                                            text = "✓",
+                                            modifier = Modifier.clearAndSetSemantics { },
+                                            color = AppColors.primary,
+                                            fontSize = AppFontSize.base,
+                                        )
                                     }
                                 }
                             }

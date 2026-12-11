@@ -7,15 +7,12 @@ object DsdUnpack {
         NATIVE_BE,
         NATIVE_LE,
         DOP,
+        DOP_PADDED,
     }
 
     const val BYTES_PER_WORD = 4
 
     const val BYTES_PER_PAIR = 8
-
-    const val DSD_BYTES_PER_FRAME = 2
-
-    const val BYTES_PER_FRAME = 6
 
     fun unpackNativeWords(
         packed: ByteArray,
@@ -56,25 +53,33 @@ object DsdUnpack {
         return needOut
     }
 
-    fun unpackDopFrames(
+    const val DOP_FRAME_IN = 6
+
+    const val DOP_FRAME_OUT = 8
+
+    fun padDopFrames(
         packed: ByteArray,
         packedOffset: Int,
         frames: Int,
         out: ByteArray,
         outOffset: Int,
     ): Int {
-        val needIn = frames * BYTES_PER_FRAME
-        val needOut = frames * DSD_BYTES_PER_FRAME * 2
+        val needIn = frames * DOP_FRAME_IN
+        val needOut = frames * DOP_FRAME_OUT
         if (frames <= 0 || packedOffset + needIn > packed.size || outOffset + needOut > out.size) return -1
         var si = packedOffset
         var oi = outOffset
         for (n in 0 until frames) {
-            out[oi] = packed[si + 1]
-            out[oi + 1] = packed[si + 4]
-            out[oi + 2] = packed[si]
-            out[oi + 3] = packed[si + 3]
-            si += BYTES_PER_FRAME
-            oi += DSD_BYTES_PER_FRAME * 2
+            out[oi] = 0
+            out[oi + 1] = packed[si]
+            out[oi + 2] = packed[si + 1]
+            out[oi + 3] = packed[si + 2]
+            out[oi + 4] = 0
+            out[oi + 5] = packed[si + 3]
+            out[oi + 6] = packed[si + 4]
+            out[oi + 7] = packed[si + 5]
+            si += DOP_FRAME_IN
+            oi += DOP_FRAME_OUT
         }
         return needOut
     }

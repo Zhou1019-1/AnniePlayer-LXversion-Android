@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +43,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.ui.theme.ColorPalette
 import com.annieplayer.annie_music.kt.ui.theme.LocalCoverThemePalette
 import com.annieplayer.annie_music.kt.widgets.CoverPaletteBackdrop
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.DetailPlayAllPill
 import com.annieplayer.annie_music.kt.widgets.ResumePlayingPill
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
@@ -122,6 +124,7 @@ fun LocalFolderListScreen(
             LocalSortRow(
                 hint = "共 ${groups.size} 个目录",
                 sortLabel = if (sortByName) "目录名" else "歌曲数",
+                sortNextLabel = if (sortByName) "歌曲数" else "目录名",
                 onCycleSort = {
                     // 换模式时方向落到该模式的默认值：目录名→升序、歌曲数→降序
                     if (sortByName) {
@@ -153,6 +156,7 @@ fun LocalFolderListScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(AppRadius.r8))
+                                .a11yRowLabel("${group.title}，${group.count} 首")
                                 .clickableRipple { onOpenFolder(group.key) }
                                 .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp8),
                             verticalAlignment = Alignment.CenterVertically,

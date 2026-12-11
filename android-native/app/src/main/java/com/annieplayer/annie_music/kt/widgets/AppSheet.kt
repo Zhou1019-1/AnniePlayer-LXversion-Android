@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -64,7 +65,7 @@ fun AppSheet(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     /**
-     * 是否在底部为常驻底栏预留 [AppSpacing.sheetBottomInset]（68dp = 栏体 60 + 8 呼吸）。
+     * 是否在底部为常驻底栏预留 [AdaptiveLayout.sheetBottomInset()]（68dp = 栏体 60 + 8 呼吸）。
      *
      * 默认 true（底栏常驻，浮层永远压在它上面）；**从设置页打开的纯信息面板传 false**
      * （那些面板是从设置页内部弹出的，底下没有底栏，留了就是一块死空白）。
@@ -72,6 +73,10 @@ fun AppSheet(
     reserveBottomInset: Boolean = true,
     /**
      * 内容区固定高度 = 「本面板可用高度」× 该比例；null = 原行为（内容多高，面板就多高）。
+     *
+     * **横屏侧栏模式（`maxWidth > maxHeight`）下比例不生效**：那时面板本身已是整屏高，
+     * 再按比例取高就会在底部留出一整块空面板（字段行被底部渐隐盖掉半行，看着像压了一层遮罩），
+     * 因此内容区直接铺满剩余高度，溢出由内部滚动处理。
      *
      * 字段多的信息面板（本地歌曲详情这类）需要「固定高度 + 内部滚动」的形态：
      * 按内容撑高会在小屏上把抓手和标题顶出屏幕，只加 `heightIn(max)` 又会一路顶到整屏。
@@ -93,8 +98,8 @@ fun AppSheet(
     maxPanelHeightFraction: Float? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // 返回手势：打开时先关面板
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = title, onBack = onClose)
+    SheetLayerRegistration(visible)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -115,6 +120,8 @@ fun AppSheet(
     if (!visible && scrimAlpha == 0f) return
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val panelMaxHeight = maxPanelHeightFraction?.let { maxHeight * it }
+        val sidePanel = maxWidth > maxHeight
+        val sideWidth = (maxWidth * 0.42f).coerceIn(320.dp, 480.dp)
         // ── 遮罩（Flutter: Colors.black54）：只吞点击，**不关闭** ──
         // 退出只走返回手势（本组件没有标题栏关闭按钮）。
         // 【关键】隐藏时**整条 clickable 都不挂**，而不是 clickable(enabled = false)。
@@ -122,16 +129,7 @@ fun AppSheet(
         // （表现为：面板隐藏着，顶栏抽屉按钮 / 搜索框 / 下拉全都点不动）。
         // 对齐 Flutter 的 IgnorePointer(ignoring: !visible)。
         // 注意 `onClick = {}` 不能删：它是吃掉触摸、阻止点击穿透到下层页面的唯一手段。
-        val scrimInteraction = remember { MutableInteractionSource() }
-        val scrimClickModifier = if (visible) {
-            Modifier.clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = {},
-            )
-        } else {
-            Modifier
-        }
+        val scrimClickModifier = if (visible) Modifier.swallowTouches() else Modifier
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -140,9 +138,24 @@ fun AppSheet(
                 .background(ScrimColor),
         )
 
-        // ── 底部面板 ──
-        Column(
-            modifier = Modifier
+        val panelModifier = if (sidePanel) {
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(top = LandscapeSidePanelTopInset)
+                .width(sideWidth)
+                .navigationBarsPadding()
+                .graphicsLayer { translationX = slide * size.width }
+                .background(
+                    color = AppColors.surface,
+                    shape = RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = 20.dp,
+                    ),
+                )
+        } else {
+            Modifier
                 .align(Alignment.BottomCenter)
                 .then(
                     if (panelMaxHeight != null) {
@@ -152,24 +165,27 @@ fun AppSheet(
                     },
                 )
                 .navigationBarsPadding()
-                .fillMaxWidth()
+                .width(AdaptiveLayout.sheetWidth(maxWidth))
                 .graphicsLayer { translationY = slide * size.height }
                 .background(
                     color = AppColors.surface,
                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                 )
-                // 底部留白避开常驻底栏（栏体 60 + 8 呼吸，推导见 sheetBottomInset 注释）
-                .padding(bottom = if (reserveBottomInset) AppSpacing.sheetBottomInset else 0.dp),
+                .padding(bottom = if (reserveBottomInset) AdaptiveLayout.sheetBottomInset() else 0.dp)
+        }
+        Column(
+            modifier = panelModifier,
             horizontalAlignment = Alignment.Start,
         ) {
-            // 抓手
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(vertical = 12.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(2.dp)),
-            )
+            if (!sidePanel) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(vertical = 12.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(2.dp)),
+                )
+            }
             // 标题行：右侧统一关闭按钮。
             // 本面板没有任何别的关闭入口（遮罩只吞点击、不关闭），必须在这里给一个可见出口。
             Row(
@@ -195,7 +211,7 @@ fun AppSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(maxHeight * contentHeightFraction),
+                                .height(if (sidePanel) maxHeight else maxHeight * contentHeightFraction),
                         ) {
                             content()
                         }
@@ -212,7 +228,9 @@ fun AppSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = maxHeight * contentMaxHeightFraction)
+                                .heightIn(
+                                    max = if (sidePanel) maxHeight else maxHeight * contentMaxHeightFraction,
+                                )
                                 .verticalScroll(rememberScrollState()),
                         ) {
                             content()
@@ -226,6 +244,8 @@ fun AppSheet(
 }
 /** 遮罩色：Flutter `Colors.black54` */
 private val ScrimColor = Color(0x8A000000)
+
+internal val LandscapeSidePanelTopInset = 28.dp
 
 /**
  * 面板里的一行（图标 + 文案 + 可选副标题 + 右箭头）。

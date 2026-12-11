@@ -40,6 +40,13 @@ data class UsbDacCaps(
     val rawRates: Set<Int> = emptySet(),
     /** AC 头 `bcdADC` 读出的版本：1 = UAC1.0，2 = UAC2.0（更高版本也按 2 处理） */
     val uacVersion: Int = 2,
+    /**
+     * PCM 载波最高能送多高的 DSD 码率（库的 `dopMaxDsdBitRate`）。`null` = 没读到。
+     *
+     * 这是**载波带宽**的硬上限，与"设备认不认 DoP 标记"无关：超过它的档位连帧都送不出去，
+     * 试也白试。所以它是否决项，不是建议项。
+     */
+    val dopMaxBitRate: Int? = null,
 )
 
 /** 降级原因。文案契约与 [com.annieplayer.annie_music.kt.core.audio.DowngradeReason] 一致：一句原因、一句怎么办。 */
@@ -91,6 +98,9 @@ val DsdLevel.dopFrameRate: Int get() = bitRate / DOP_FRAME_DIVISOR
 
 /** Native 的 word 率（Hz）。DSD64 → 88200、DSD128 → 176400、DSD256 → 352800、DSD512 → 705600 */
 val DsdLevel.nativeWordRate: Int get() = bitRate / NATIVE_WORD_DIVISOR
+
+private fun dopCarrierOk(caps: UsbDacCaps, level: DsdLevel): Boolean =
+    caps.dopMaxBitRate?.let { level.bitRate <= it } ?: true
 
 fun dsdSinkFor(
     usbExclusive: Boolean,
@@ -178,7 +188,7 @@ fun decideDsdTransport(
         }
     }
 
-    val dopOk = caps.pcmRates?.contains(level.dopFrameRate) ?: true
+    val dopOk = (caps.pcmRates?.contains(level.dopFrameRate) ?: true) && dopCarrierOk(caps, level)
     val nativeOk = caps.hasRawAlt &&
         (caps.rawRates.isEmpty() || level.nativeWordRate in caps.rawRates)
 
@@ -195,6 +205,65 @@ fun decideDsdTransport(
         }
         DsdTransport.pcm -> DsdTransportDecision(DsdTransport.pcm)
     }
+}
+
+/**
+ * USB 直连上的 DSD 传输选择：**caps 只用来否决，从不用来指定**。
+ *
+ * ## 为什么是"只否决"
+ *
+ * 用户选 native 就是 native —— 除非描述符**证明**这台设备没有 raw 通道（UAC2 的
+ * `bmFormats` bit31、UAC1 的 `wFormatTag=0`）。同理 DoP 只要求 PCM alt 里存在
+ * `bitRate/16` 那个载波率。证明不了就按用户的意图去试，试失败的代价是记一条
+ * `TransportFailed`，而不是替他改成别的方式。
+ *
+ * 反过来的写法（"caps 说不能就降一级"）在两台真实设备上都翻过车：
+ * - KA13 用 Clock Source 给率、描述符里没有 `tSamFreq` → 速率集合是**空**，
+ *   被当成"没有 176400"→ DoP 被判死；再把 native 也按未知降级 → **DSD 整个失效**；
+ * - Echo 是单率 48k/16、没有 raw 通道 → 若不否决，每首 DSD 都要白试一次开流。
+ *
+ * 所以：`null`（描述符没读到 / 速率来自时钟）**一律不否决**。
+ */
+fun resolveUsbDsdTransport(
+    wanted: DsdTransport,
+    level: DsdLevel?,
+    caps: UsbDacCaps?,
+    failed: (DsdTransport) -> Boolean = { false },
+): DsdTransportDecision {
+    if (level == null) return DsdTransportDecision(DsdTransport.pcm)
+    if (wanted == DsdTransport.pcm) return DsdTransportDecision(DsdTransport.pcm)
+
+    val dopPossible = (caps?.pcmRates?.contains(level.dopFrameRate) ?: true) &&
+        (caps?.let { dopCarrierOk(it, level) } ?: true)
+    val nativePossible = caps?.let { c ->
+        c.hasRawAlt && (c.rawRates.isEmpty() || level.nativeWordRate in c.rawRates)
+    } ?: true
+
+    val order = when (wanted) {
+        DsdTransport.native -> listOf(DsdTransport.native, DsdTransport.dop)
+        DsdTransport.dop -> listOf(DsdTransport.dop, DsdTransport.native)
+        DsdTransport.pcm -> listOf(DsdTransport.pcm)
+    }.filter { candidate ->
+        when (candidate) {
+            DsdTransport.native -> nativePossible
+            DsdTransport.dop -> dopPossible
+            DsdTransport.pcm -> true
+        }
+    }
+
+    if (order.isEmpty()) {
+        return DsdTransportDecision(DsdTransport.pcm, DsdDowngradeReason.FrameRateUnsupported)
+    }
+    val pick = order.firstOrNull { !failed(it) }
+        ?: return DsdTransportDecision(DsdTransport.pcm, DsdDowngradeReason.TransportFailed)
+    return DsdTransportDecision(
+        pick,
+        when {
+            pick == wanted -> null
+            wanted == DsdTransport.native && !nativePossible -> DsdDowngradeReason.NoRawAlt
+            else -> DsdDowngradeReason.TransportFailed
+        },
+    )
 }
 
 /**

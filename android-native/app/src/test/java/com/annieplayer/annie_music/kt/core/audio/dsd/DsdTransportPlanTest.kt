@@ -349,6 +349,50 @@ class DsdTransportPlanTest {
     }
 
     @Test
+    fun `DoP 载波上限之外的档位不试，直接退 PCM`() {
+        // 载波只到 DSD128（5.6448M）→ DSD256 连帧都送不出去，试也白试
+        val d = decide(
+            DsdTransport.dop,
+            level = DsdLevel.dsd256,
+            caps = UsbDacCaps(pcmRates = null, hasRawAlt = false, dopMaxBitRate = 5_644_800),
+        )
+        assertEquals(DsdTransport.pcm, d.transport)
+        assertEquals(DsdDowngradeReason.FrameRateUnsupported, d.reason)
+    }
+
+    @Test
+    fun `DoP 载波上限之内的档位照常成立`() {
+        val d = decide(
+            DsdTransport.dop,
+            level = DsdLevel.dsd128,
+            caps = UsbDacCaps(pcmRates = null, hasRawAlt = false, dopMaxBitRate = 5_644_800),
+        )
+        assertEquals(DsdTransport.dop, d.transport)
+        assertNull(d.reason)
+    }
+
+    @Test
+    fun `载波上限没读到时按可以试处理`() {
+        val d = decide(
+            DsdTransport.dop,
+            level = DsdLevel.dsd512,
+            caps = UsbDacCaps(pcmRates = null, hasRawAlt = false, dopMaxBitRate = null),
+        )
+        assertEquals(DsdTransport.dop, d.transport)
+    }
+
+    @Test
+    fun `USB 直连上载波上限同样否决 DoP`() {
+        val d = resolveUsbDsdTransport(
+            wanted = DsdTransport.dop,
+            level = DsdLevel.dsd256,
+            caps = UsbDacCaps(pcmRates = null, hasRawAlt = false, dopMaxBitRate = 5_644_800),
+        )
+        assertEquals(DsdTransport.pcm, d.transport)
+        assertEquals(DsdDowngradeReason.FrameRateUnsupported, d.reason)
+    }
+
+    @Test
     fun `只往下降不往上升`() {
         // 用户选 DoP，即便设备有 raw 通道也不该升到 Native
         val d = decide(

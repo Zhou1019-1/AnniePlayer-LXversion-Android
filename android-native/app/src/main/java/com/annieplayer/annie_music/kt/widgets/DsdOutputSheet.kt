@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -47,6 +46,7 @@ import com.annieplayer.annie_music.kt.core.audio.DSD_RATE_FOLLOW_SYSTEM
 import com.annieplayer.annie_music.kt.core.audio.DsdLevel
 import com.annieplayer.annie_music.kt.core.audio.DsdOutputMode
 import com.annieplayer.annie_music.kt.core.audio.khzText
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -99,10 +99,11 @@ fun DsdOutputSheet(
     // 档位选择走通用的 `DropdownSelectRow`（和设置页同一套）：
     // 固定宽值的 chip + 贴值下沿的浮层 + 页面级展开状态 + 返回先收下拉。
     val dropdown = rememberDropdownController()
-    BackHandler(enabled = visible) {
-        // 有档位浮层开着时只收浮层，不关这一页
-        if (!dropdown.handleBack()) onClose()
-    }
+    OverlayShell(
+        visible = visible,
+        title = "DSD 输出",
+        onBack = onClose,
+    )
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -125,12 +126,7 @@ fun DsdOutputSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -139,7 +135,6 @@ fun DsdOutputSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = with(density) { (slide * 900.dp.toPx()) } }
                 .background(AppColors.background)
-                .clickableNoRipple { }
                 .systemBarsPadding(),
         ) {
             Row(
@@ -265,7 +260,7 @@ fun DsdOutputSheet(
                 Spacer(modifier = Modifier.height(AppSpacing.sp8))
                 DsdHint("不满足时逐级回落，播放页显示的是实际生效的那一级；设置里的选择不会被改写。")
                 // 底部留白避开迷你播放条
-                Spacer(modifier = Modifier.height(AppSpacing.sheetBottomInset))
+                Spacer(modifier = Modifier.height(AdaptiveLayout.sheetBottomInset()))
             }
         }
     }
@@ -350,7 +345,11 @@ private fun DsdModeTabs(
                     // **都可点**：模式是"意愿"，能不能生效由实际链路决定（降级是事实，
                     // 不写回设置）。以前 `enabled=false` 时直接吞掉点击，用户连选都选不了，
                     // 也就永远看不到"为什么没生效"——那正好把最需要解释的情况藏起来了。
-                    .clickableNoRipple { onPick(m) },
+                    .selectableSegment(
+                        label = m.label,
+                        isSelected = active,
+                        onClick = { onPick(m) },
+                    ),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

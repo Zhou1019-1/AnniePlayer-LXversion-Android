@@ -20,12 +20,10 @@ class DopPackerTest {
             0xBB.toByte(), 0xDD.toByte(),
         )
         val out = ByteArray(DopPacker.BYTES_PER_FRAME)
-        val n = DopPacker.pack(dsd, 0, frames = 1, out = out, outOffset = 0, markerHigh = false)
+        val n = DopPacker.pack(dsd, 0, frames = 1, out = out, outOffset = 0)
 
         assertEquals(DopPacker.BYTES_PER_FRAME, n)
         assertArrayEquals(
-            // 左：[字节B=L1=0xBB, 字节A=L0=0xAA, 标记=0x05]
-            // 右：[字节B=R1=0xDD, 字节A=R0=0xCC, 标记=0x05]
             byteArrayOf(
                 0xBB.toByte(), 0xAA.toByte(), 0x05,
                 0xDD.toByte(), 0xCC.toByte(), 0x05,
@@ -40,7 +38,7 @@ class DopPackerTest {
         // 这一条专门盯「把 R 的字节写进 L 的帧」这类错位。
         val dsd = byteArrayOf(0x11, 0x22, 0x11, 0x22)
         val out = ByteArray(DopPacker.BYTES_PER_FRAME)
-        DopPacker.pack(dsd, 0, frames = 1, out = out, outOffset = 0, markerHigh = false)
+        DopPacker.pack(dsd, 0, frames = 1, out = out, outOffset = 0)
         assertEquals(0x11.toByte(), out[0])
         assertEquals(0x11.toByte(), out[1])
         assertEquals(0x22.toByte(), out[3])
@@ -48,47 +46,38 @@ class DopPackerTest {
     }
 
     @Test
-    fun `标记逐帧交替`() {
+    fun `标记逐帧交替且同一采样内各声道相同`() {
         val dsd = ByteArray(8) { 0x11 }
         val out = ByteArray(2 * DopPacker.BYTES_PER_FRAME)
-        DopPacker.pack(dsd, 0, frames = 2, out = out, outOffset = 0, markerHigh = false)
+        DopPacker.pack(dsd, 0, frames = 2, out = out, outOffset = 0)
 
         assertEquals(0x05.toByte(), out[2])
+        assertEquals(0x05.toByte(), out[5])
         assertEquals(0xFA.toByte(), out[2 + DopPacker.BYTES_PER_FRAME])
-        // 两个声道的标记同步
-        assertEquals(out[2], out[5])
-        assertEquals(out[8], out[11])
+        assertEquals(0xFA.toByte(), out[5 + DopPacker.BYTES_PER_FRAME])
     }
 
     @Test
-    fun `markerHigh 起手从 0xFA 开始`() {
-        val dsd = ByteArray(4)
-        val out = ByteArray(DopPacker.BYTES_PER_FRAME)
-        DopPacker.pack(dsd, 0, frames = 1, out = out, outOffset = 0, markerHigh = true)
-        assertEquals(0xFA.toByte(), out[2])
-        assertEquals(0xFA.toByte(), out[5])
-    }
-
-    @Test
-    fun `跨块连续时标记序列不能断`() {
-        // 第一块 1 帧（用 0x05），第二块接着传 markerHigh=true → 第一个帧必须是 0xFA
+    fun `跨块时第一帧仍然是 0x05`() {
         val dsd = ByteArray(8)
         val a = ByteArray(DopPacker.BYTES_PER_FRAME)
         val b = ByteArray(DopPacker.BYTES_PER_FRAME)
-        DopPacker.pack(dsd, 0, frames = 1, out = a, outOffset = 0, markerHigh = false)
-        DopPacker.pack(dsd, 4, frames = 1, out = b, outOffset = 0, markerHigh = true)
+        DopPacker.pack(dsd, 0, frames = 1, out = a, outOffset = 0)
+        DopPacker.pack(dsd, 4, frames = 1, out = b, outOffset = 0)
         assertEquals(0x05.toByte(), a[2])
-        assertEquals(0xFA.toByte(), b[2])
+        assertEquals(0x05.toByte(), a[5])
+        assertEquals(0x05.toByte(), b[2])
+        assertEquals(0x05.toByte(), b[5])
     }
 
     @Test
     fun `缓冲区不够时不写并返回负值`() {
         val dsd = ByteArray(4)
         val tooSmall = ByteArray(5)
-        assertEquals(-1, DopPacker.pack(dsd, 0, 1, tooSmall, 0, false))
+        assertEquals(-1, DopPacker.pack(dsd, 0, 1, tooSmall, 0))
 
         val ok = ByteArray(DopPacker.BYTES_PER_FRAME)
-        assertEquals(-1, DopPacker.pack(ByteArray(2), 0, 1, ok, 0, false))
+        assertEquals(-1, DopPacker.pack(ByteArray(2), 0, 1, ok, 0))
     }
 
     @Test

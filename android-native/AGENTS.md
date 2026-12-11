@@ -179,7 +179,7 @@
 |---|---|---|---|
 | **L0 Tab** | `AppTab.Home / PlaylistParse / Library` | `AppShellState.selectedTab` | 非默认 tab 时退回主页 |
 | **L1 页面栈** | `UiState.pageStack: List<AppRoute>`，13 种 Route | `UiState.pushRoute / popRoute / clearRoutes` | 弹栈顶 |
-| **L2 模态层** | `UiState` 的布尔 + `Overlay.RENDER_ORDER` | `core/routing/OverlayStack.kt` | 关最上层的那个 |
+| **L2 模态层** | `UiState` 的布尔 + `OverlayVisibilityFlags` | `core/routing/OverlayStack.kt` | 关最上层的那个 |
 | **L3 页内形态** | 详情页自己的 tab / 多选（如歌手的「全部歌曲」） | 页面内部状态 | 先回上一层形态，不出栈 |
 
 L3 **不是**独立页面，不许为它 `pushRoute`；它压在 L1 的某一页**内部**。
@@ -216,7 +216,7 @@ L3 **不是**独立页面，不许为它 `pushRoute`；它压在 L1 的某一页
 
 ### 7.4 新增浮层（L2）必须做三件事
 
-`OverlayVisibilityFlags` 现在与 `BACK_RULES` 一一对应、**覆盖全部 20 种可见浮层**
+`OverlayVisibilityFlags` 现在与 `BACK_RULES` 一一对应、**覆盖全部可见浮层**
 （含两个不在 `UiState` 里的搜索页状态：`searchSelectionOverlay` / `searchSelection`）。
 新增浮层时三件都要做，缺一件就会退化成「靠注册顺序兜住」：
 
@@ -244,9 +244,10 @@ L3 **不是**独立页面，不许为它 `pushRoute`；它压在 L1 的某一页
 
 - 绘制顺序 = 组合顺序；组合顺序 = 注册顺序；注册顺序的逆序 = 返回优先级。
 - 想让 A 比 B 先收到返回，就让 A **声明在 B 之后**。这条只对同层（同一父节点内）成立。
-- 优先级表只在 `core/routing/OverlayStack.kt` 里写一次（`BACK_RULES` +
-  `RENDER_ORDER`），**不许在别处再硬编码一份顺序**。`handleBack` 是纯函数，不依赖
-  ViewModel / Composable。
+- 优先级表只在 `core/routing/OverlayStack.kt` 里写一次（`BACK_RULES`），
+  绘制顺序 `RENDER_ORDER` 由它**派生**（`BACK_PRIORITY.asReversed()`），不许手工再列一份 ——
+  手写的那份曾经漏项且长期与规则表对不上。**不许在别处再硬编码一份顺序**。
+  `handleBack` 是纯函数，不依赖 ViewModel / Composable。
 
 ### 7.6 `PageCloseRelay` 的使用约束
 
@@ -266,7 +267,7 @@ L3 **不是**独立页面，不许为它 `pushRoute`；它压在 L1 的某一页
   会被压住，表现为「面板能开，但最下面点不到」。
 - 页面侧唯一入口是 `DetailQualityPickerHost`（`LocalDetailQualityPickerHost`）：
   页面只**提供内容**，由 `AppShell` 在 `AppBottomBar` **之后**统一渲染
-  （`detailPickerHost.slot?.invoke()`，对应 `Overlay.QUALITY_PICKER_*` 层）。
+  （`detailPickerHost.slot?.invoke()`，对应 `BACK_RULES` 里 `qualityPicker` 那一层）。
 - 已接入：专辑 / 歌手 / 歌单详情、Qobuz 详情。新加「多选批量下载」的页面必须走这条路。
 - 无宿主时（独立整页版、预览）退化为内联渲染是**正确**的，保留这个 fallback。
 - 现状是两套并存，**有意为之、暂时不统一**：

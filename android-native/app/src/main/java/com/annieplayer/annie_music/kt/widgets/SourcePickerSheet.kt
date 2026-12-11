@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -28,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -61,7 +61,7 @@ fun SourcePickerSheet(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "平台选择", onBack = onClose)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -83,17 +83,11 @@ fun SourcePickerSheet(
     Box(modifier = modifier.fillMaxSize()) {
         // ── 遮罩：只吞点击，**不关闭**（退出只走返回手势；本面板没有关闭按钮） ──
         // `clickable` 必须保留：吃掉触摸、阻止点击穿透到下层页面。
-        val scrimInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches() else Modifier)
                 .background(AppColors.black54),
         )
 
@@ -108,7 +102,7 @@ fun SourcePickerSheet(
                         shape = RoundedCornerShape(topStart = AppRadius.r20, topEnd = AppRadius.r20),
                     )
                     // 底部留白避开迷你播放条（~92px → token 100）
-                    .padding(bottom = AppSpacing.sheetBottomInset),
+                    .padding(bottom = AdaptiveLayout.sheetBottomInset()),
             ) {
                 // 抓手
                 Box(
@@ -203,7 +197,7 @@ private fun SourcePickerGroupButton(
         modifier = modifier
             .height(AppSize.sourceItemHeight)
             .background(background, RoundedCornerShape(AppRadius.card))
-            .clickableNoRipple(onTap),
+            .selectableSegment(label = label, isSelected = active, onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         Text(

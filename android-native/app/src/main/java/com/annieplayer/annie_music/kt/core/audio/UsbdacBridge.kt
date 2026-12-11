@@ -47,6 +47,7 @@ internal fun usbdacRequest(
     dsdBitRate: Int?,
     transport: DsdTransport,
     ratePolicy: RatePolicy,
+    dopBitDepth: Int = 24,
 ): StreamRequest = when (transport) {
     DsdTransport.native -> StreamRequest.dsdNative(
         dsdBitRate = dsdBitRate ?: 0,
@@ -54,11 +55,22 @@ internal fun usbdacRequest(
         ratePolicy = ratePolicy,
     )
 
-    DsdTransport.dop -> StreamRequest.dop(
-        dsdBitRate = dsdBitRate ?: 0,
-        channels = channels,
-        ratePolicy = ratePolicy,
-    )
+    DsdTransport.dop -> if (dopBitDepth == 24) {
+        StreamRequest.dop(
+            dsdBitRate = dsdBitRate ?: 0,
+            channels = channels,
+            ratePolicy = ratePolicy,
+        )
+    } else {
+        StreamRequest(
+            sampleRate = (dsdBitRate ?: 0) / 16,
+            channels = channels,
+            bitDepth = dopBitDepth,
+            encoding = dev.usbdac.StreamEncoding.DOP,
+            dsdBitRate = dsdBitRate,
+            ratePolicy = ratePolicy,
+        )
+    }
 
     DsdTransport.pcm -> StreamRequest.pcm(
         sampleRate = sampleRate,
@@ -68,19 +80,38 @@ internal fun usbdacRequest(
     )
 }
 
+internal fun usbdacDacConfig(
+    allowFixedVolume: Boolean,
+    dsdSubslot: Int? = null,
+    dsdBigEndian: Boolean? = null,
+): DacConfig = DacConfig(
+    requireHardwareVolume = !allowFixedVolume,
+    startupVolume = dev.usbdac.StartupVolume.Keep,
+    handBack = dev.usbdac.HandBack.KEEP,
+    clockReadbackPolicy = dev.usbdac.ClockReadbackPolicy.ALLOW_UNUSABLE_AFTER_SUCCESSFUL_SET,
+    startThresholdMs = 40,
+    dsdSubslot = dsdSubslot,
+    dsdBigEndian = dsdBigEndian,
+)
+
 internal fun usbdacPolicy(
     takeOverDac: Boolean,
     allowConversion: Boolean,
     allowFixedVolume: Boolean,
     forceDirect: Boolean,
+    dopConfirmed: Boolean = false,
+    dsdSubslot: Int? = null,
+    dsdBigEndian: Boolean? = null,
 ): OutputPolicy = OutputPolicy(
     allowDirectUsb = takeOverDac,
     force = if (forceDirect && takeOverDac) OutputKind.DIRECT_USB else null,
     allowConversion = allowConversion,
-    dacConfig = DacConfig(
-        requireHardwareVolume = !allowFixedVolume,
-        startupVolume = dev.usbdac.StartupVolume.Keep,
-    ),
+    dacConfig = usbdacDacConfig(allowFixedVolume, dsdSubslot, dsdBigEndian),
+    dopSupport = if (dopConfirmed) {
+        dev.usbdac.DopSupport.CONFIRMED
+    } else {
+        dev.usbdac.DopSupport.UNCONFIRMED
+    },
 )
 
 internal enum class UsbdacOutcome {
@@ -170,10 +201,13 @@ internal fun usbdacPcmRequest(
     pcmEncoding: Int,
     ratePolicy: RatePolicy,
 ): StreamRequest? {
-    val bitDepth = usbdacBitDepth(pcmEncoding) ?: return null
     if (sampleRate <= 0 || channels <= 0) {
         return null
     }
+    if (pcmEncoding == C.ENCODING_PCM_FLOAT) {
+        return StreamRequest.pcmFloat32(sampleRate, channels, ratePolicy)
+    }
+    val bitDepth = usbdacBitDepth(pcmEncoding) ?: return null
     return StreamRequest.pcm(
         sampleRate = sampleRate,
         channels = channels,

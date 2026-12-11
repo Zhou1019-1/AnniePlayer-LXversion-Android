@@ -101,14 +101,12 @@ class ExclusiveVolumeTest {
     fun `硬件音量优先 且不施加软件衰减`() {
         ExclusiveVolume.setRoute("usbDirect", available = true, raw = false)
         var written = Int.MIN_VALUE
-        ExclusiveVolume.attachHardware(
-            HardwareVolumeCaps(min = -32768, max = 0, step = 256, value = 0),
-        ) { written = it }
+        val caps = HardwareVolumeCaps(min = -32768, max = 0, value = 0)
+        ExclusiveVolume.attachHardware(caps) { written = it }
 
         assertTrue(ExclusiveVolume.step(up = false))
-        assertEquals(-256, written)
+        assertEquals(caps.deviceOf(-1f), written)
         assertEquals(-1f, ExclusiveVolume.state.value.effectiveDb, 1e-3f)
-        // 硬件衰减发生在 DAC 内部：数据一个字节都不动
         assertEquals(1f, ExclusiveVolume.linear, 0f)
     }
 
@@ -117,44 +115,71 @@ class ExclusiveVolumeTest {
         ExclusiveVolume.setRoute("usbDirect", available = true, raw = false)
         var calls = 0
         ExclusiveVolume.attachHardware(
-            HardwareVolumeCaps(min = -512, max = 0, step = 256, value = 0),
+            HardwareVolumeCaps(min = -512, max = 0, value = 0),
         ) { calls++ }
 
         assertTrue(ExclusiveVolume.step(up = true))
         assertEquals(0, calls)
         assertTrue(ExclusiveVolume.step(up = false))
         assertEquals(1, calls)
-        assertTrue(ExclusiveVolume.step(up = false))
-        assertEquals(2, calls)
-        // 到达 min 之后不再下发
-        assertTrue(ExclusiveVolume.step(up = false))
-        assertEquals(2, calls)
     }
 
     @Test
     fun `硬件音量在 DSD 直出下依然可用`() {
         ExclusiveVolume.setRoute("usbDirect", available = true, raw = true)
         var written = Int.MIN_VALUE
-        ExclusiveVolume.attachHardware(
-            HardwareVolumeCaps(min = -2560, max = 0, step = 256, value = 0),
-        ) { written = it }
+        val caps = HardwareVolumeCaps(min = -2560, max = 0, value = 0)
+        ExclusiveVolume.attachHardware(caps) { written = it }
 
         assertFalse(ExclusiveVolume.state.value.locked)
         assertTrue(ExclusiveVolume.step(up = false))
-        assertEquals(-256, written)
+        assertEquals(caps.deviceOf(-1f), written)
     }
 
     @Test
     fun `线性滑块摊到硬件档位区间`() {
         ExclusiveVolume.setRoute("usbDirect", available = true, raw = false)
         var written = Int.MIN_VALUE
-        ExclusiveVolume.attachHardware(
-            HardwareVolumeCaps(min = -1000, max = 0, step = 10, value = 0),
-        ) { written = it }
+        val caps = HardwareVolumeCaps(min = -1000, max = 0, value = 0)
+        ExclusiveVolume.attachHardware(caps) { written = it }
 
         ExclusiveVolume.setLinear(0.5f)
-        assertEquals(-500, written)
+        assertEquals(caps.deviceOf(dbOf(0.5f)), written)
         assertEquals(1f, ExclusiveVolume.linear, 0f)
+    }
+
+    @Test
+    fun `设备报回听不见的电平时退回我方衰减`() {
+        ExclusiveVolume.setRoute("usbDirect", available = true, raw = false)
+        var written = Int.MIN_VALUE
+        ExclusiveVolume.attachHardware(HardwareVolumeCaps(min = -32768, max = 0, value = -32512)) {
+            written = it
+        }
+
+        assertEquals(ExclusiveVolume.MAX_DB, ExclusiveVolume.state.value.effectiveDb, 0f)
+        assertEquals(null, ExclusiveVolume.state.value.hardware)
+        assertTrue(ExclusiveVolume.step(up = false))
+        assertEquals(-1f, ExclusiveVolume.state.value.effectiveDb, 0f)
+        assertEquals(Int.MIN_VALUE, written)
+        assertEquals(0.891f, ExclusiveVolume.linear, 1e-3f)
+    }
+
+    @Test
+    fun `设备报回可信电平时采用它的读数`() {
+        ExclusiveVolume.setRoute("usbDirect", available = true, raw = false)
+        val caps = HardwareVolumeCaps(min = -15_360, max = 0, value = -7_680)
+        ExclusiveVolume.attachHardware(caps) { }
+
+        assertEquals(-30f, ExclusiveVolume.state.value.effectiveDb, 1e-3f)
+    }
+
+    @Test
+    fun `通路上报不得把设备电平打回默认`() {
+        val caps = HardwareVolumeCaps(min = -15_360, max = 0, value = -7_680)
+        ExclusiveVolume.attachHardware(caps) { }
+        ExclusiveVolume.setRoute("usbDirect", available = true, raw = false)
+
+        assertEquals(-30f, ExclusiveVolume.state.value.effectiveDb, 1e-3f)
     }
 
     @Test

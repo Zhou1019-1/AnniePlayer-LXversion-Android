@@ -82,7 +82,7 @@ fun SongRowActions(
                     modifier = Modifier
                         .size(ActionSize)
                         .clickableRipple { bridge.onRemoveSong(song) }
-                        .semantics { contentDescription = "取消喜欢 ${song.title}" },
+                        .semantics { contentDescription = "取消喜欢按钮" },
                     contentAlignment = Alignment.Center,
                 ) {
                     HeartOffGlyph(modifier = Modifier.size(AppIconSize.icon20))
@@ -93,9 +93,7 @@ fun SongRowActions(
                     modifier = Modifier
                         .size(ActionSize)
                         .clickableRipple { bridge.onToggleSong(song) }
-                        .semantics {
-                            contentDescription = if (liked) "取消喜欢 ${song.title}" else "喜欢 ${song.title}"
-                        },
+                        .semantics { contentDescription = likeButtonLabel(liked) },
                     contentAlignment = Alignment.Center,
                 ) {
                     HeartGlyph(
@@ -111,7 +109,7 @@ fun SongRowActions(
             modifier = Modifier
                 .size(ActionSize)
                 .clickableRipple(onMore)
-                .semantics { contentDescription = "更多操作 ${song.title}" },
+                .semantics { contentDescription = "歌曲操作 ${song.title}" },
             contentAlignment = Alignment.Center,
         ) {
             SongMoreGlyph(tint = AppColors.textTertiary, downloading = downloading)

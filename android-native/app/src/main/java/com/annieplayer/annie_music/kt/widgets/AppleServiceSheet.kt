@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -52,6 +51,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +68,7 @@ import com.annieplayer.annie_music.kt.data.sources.apple.wrapper.parseWrapperUrl
 import com.annieplayer.annie_music.kt.ui.theme.AppBorder
 import androidx.compose.ui.res.painterResource
 import com.annieplayer.annie_music.kt.R
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -159,7 +163,7 @@ fun AppleServiceSheet(
         }
     }
 
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "Apple Music 服务", onBack = onClose)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -182,12 +186,7 @@ fun AppleServiceSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -196,7 +195,6 @@ fun AppleServiceSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                .clickableNoRipple { }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 // MainActivity 用 adjustNothing，输入框要自己跟着键盘上移
@@ -277,10 +275,25 @@ fun AppleServiceSheet(
             }
 
             // ── 本机开关 ──
+            val useLocalSubtitle = if (useLocal) {
+                "查询与密钥都走本机 WrapperLite；下面的远程地址暂不生效"
+            } else {
+                "改用下面「使用中」的远程 Wrapper 地址"
+            }
+            val applyUseLocal: (Boolean) -> Unit = { value ->
+                useLocal = value
+                AppleServiceSettings.setUseLocal(value)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = AppSpacing.screenPaddingH, vertical = AppSpacing.sp8),
+                    .padding(horizontal = AppSpacing.screenPaddingH, vertical = AppSpacing.sp8)
+                    .switchRowSemantics(
+                        label = "使用本机服务",
+                        subtitle = useLocalSubtitle,
+                        checked = useLocal,
+                    )
+                    .clickableNoRipple { applyUseLocal(!useLocal) },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -292,21 +305,15 @@ fun AppleServiceSheet(
                     )
                     Spacer(Modifier.height(AppSpacing.sp4))
                     Text(
-                        text = if (useLocal) {
-                            "查询与密钥都走本机 WrapperLite；下面的远程地址暂不生效"
-                        } else {
-                            "改用下面「使用中」的远程 Wrapper 地址"
-                        },
+                        text = useLocalSubtitle,
                         color = AppColors.white54,
                         fontSize = AppFontSize.sm,
                     )
                 }
                 Switch(
                     checked = useLocal,
-                    onCheckedChange = { value ->
-                        useLocal = value
-                        AppleServiceSettings.setUseLocal(value)
-                    },
+                    onCheckedChange = applyUseLocal,
+                    modifier = Modifier.clearAndSetSemantics { },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = AppColors.background,
                         checkedTrackColor = AppColors.white,
@@ -403,7 +410,7 @@ fun AppleServiceSheet(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = AppSpacing.sheetBottomInset),
+                        contentPadding = PaddingValues(bottom = AdaptiveLayout.sheetBottomInset()),
                     ) {
                         items(items = wrappers, key = { it.id }) { item ->
                             AppleServiceSheetItem(
@@ -593,7 +600,11 @@ private fun AppleServiceSheetItem(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickableNoRipple(onSelect),
+                    .selectableSegment(
+                        label = parseWrapperUrl(wrapper.url)?.display ?: wrapper.url,
+                        isSelected = active,
+                        onClick = onSelect,
+                    ),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.Start,
             ) {
@@ -635,7 +646,7 @@ private fun AppleServiceSheetItem(
             ) {
                 Icon(
                     imageVector = Icons.Default.Edit,
-                    contentDescription = null,
+                    contentDescription = "编辑",
                     tint = AppColors.glyphMid,
                     modifier = Modifier.size(AppIconSize.icon20),
                 )
@@ -647,7 +658,7 @@ private fun AppleServiceSheetItem(
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
-                    contentDescription = null,
+                    contentDescription = "删除",
                     tint = AppColors.glyphDim,
                     modifier = Modifier.size(AppIconSize.icon20),
                 )

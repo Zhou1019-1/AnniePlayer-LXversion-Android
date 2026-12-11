@@ -41,6 +41,11 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -56,8 +61,11 @@ import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import com.annieplayer.annie_music.kt.widgets.ExpandedStateOff
+import com.annieplayer.annie_music.kt.widgets.ExpandedStateOn
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 import kotlinx.coroutines.delay
 
 /** 箭头按钮尺寸（比 译 圆形小一号） */
@@ -162,7 +170,11 @@ private fun PlayerTranslateLangTrigger(open: Boolean, onToggle: () -> Unit) {
             .size(PlayerTranslateLangArrowSize)
             .clip(RoundedCornerShape(AppRadius.r6))
             .background(AppColors.whiteA06)
-            .clickableNoRipple(onToggle),
+            .clickableNoRipple(onToggle)
+            .semantics {
+                contentDescription = "翻译语言"
+                stateDescription = if (open) ExpandedStateOn else ExpandedStateOff
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(AppIconSize.icon13).graphicsLayer { rotationZ = rotation }) {
@@ -200,7 +212,9 @@ private fun PlayerTranslateLangPanel(
     Surface(
         color = AppColors.surface,
         shape = RoundedCornerShape(AppRadius.card),
-        modifier = Modifier.width(AppSize.dropdownPanelWidth),
+        modifier = Modifier
+            .width(AppSize.dropdownPanelWidth)
+            .semantics { paneTitle = "翻译语言" },
     ) {
         Column(
             modifier = Modifier
@@ -248,7 +262,12 @@ private fun PlayerTranslateLangItem(label: String, active: Boolean, onTap: () ->
             .fillMaxWidth()
             .clip(RoundedCornerShape(AppRadius.r8))
             .background(if (active) AppColors.primaryA12 else Color.Transparent)
-            .clickableRipple(onTap)
+            .selectableSegment(
+                label = label,
+                isSelected = active,
+                onClick = onTap,
+                withRipple = true,
+            )
             .padding(vertical = AppSpacing.sp10, horizontal = AppSpacing.sp12),
         verticalAlignment = Alignment.CenterVertically,
     ) {

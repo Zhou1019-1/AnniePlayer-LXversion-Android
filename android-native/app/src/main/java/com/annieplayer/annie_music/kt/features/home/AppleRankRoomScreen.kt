@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import com.annieplayer.annie_music.kt.core.state.AppleRankRoomRoute
 import com.annieplayer.annie_music.kt.data.model.HomeTarget
 import com.annieplayer.annie_music.kt.data.model.Song
+import com.annieplayer.annie_music.kt.widgets.PageOpenedAnnouncement
 import com.annieplayer.annie_music.kt.data.sources.rank.AppleChartKind
 import com.annieplayer.annie_music.kt.data.sources.rank.AppleChartSection
 import com.annieplayer.annie_music.kt.features.library.LocalOverlayFrame
@@ -80,6 +81,7 @@ internal fun AppleRankRoomScreen(
                         )
                     }
                 }
+                PageOpenedAnnouncement(route.title)
                 RoomTopBar(onClose = requestClose)
             }
         }

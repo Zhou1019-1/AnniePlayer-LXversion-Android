@@ -30,6 +30,7 @@ import com.annieplayer.annie_music.kt.data.sources.update.UpdateNoteLine
 import com.annieplayer.annie_music.kt.data.sources.update.UpdateOutcome
 import com.annieplayer.annie_music.kt.data.sources.update.UpdateStatus
 import com.annieplayer.annie_music.kt.data.sources.update.parseUpdateNotes
+import com.annieplayer.annie_music.kt.ui.theme.logicalSize
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
@@ -54,18 +55,18 @@ fun UpdateSheet(
 ) {
     if (!visible) return
 
-    BackHandler { onClose() }
+    OverlayShell(visible = visible, title = "检查更新", onBack = onClose)
 
     val info = status.info
     val notes = remember(info?.notes) { parseUpdateNotes(info?.notes.orEmpty()) }
-    val notesMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.32f).dp
+    val notesMaxHeight = (logicalSize().height.value * 0.32f).dp
 
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(AppColors.scrim60)
-                .clickableNoRipple { },
+                .swallowTouches().blockTouches(),
         )
 
         Box(
@@ -73,7 +74,6 @@ fun UpdateSheet(
                 .align(Alignment.Center)
                 .fillMaxWidth(0.88f)
                 .background(AppColors.modalPanel, RoundedCornerShape(AppRadius.r20))
-                .clickableNoRipple { }
                 .padding(horizontal = AppSpacing.sp28, vertical = AppSpacing.sp40),
         ) {
             Column(

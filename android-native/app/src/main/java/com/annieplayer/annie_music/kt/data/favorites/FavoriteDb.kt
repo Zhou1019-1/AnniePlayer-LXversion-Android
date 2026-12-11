@@ -465,6 +465,42 @@ internal class FavoriteDb(context: Context) :
     }
 
     /**
+     * 重排歌单顺序：按传入 key 的次序把 `position` 重写成 0..n-1。
+     *
+     * 主键是 `(playlist_id, position)`，所以**必须两趟**：先把参与重排的行挪到负数区
+     * 避开主键冲突，再写最终值。一趟直接写会在中间态撞主键，`update` 静默返回 0，
+     * 结果是「顺序看起来改了、重启又变回去」。
+     */
+    fun reorderPlaylistSongs(playlistId: String, orderedSongKeys: List<String>) {
+        if (orderedSongKeys.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            orderedSongKeys.forEachIndexed { index, key ->
+                val values = ContentValues().apply { put(COL_PS_POSITION, -(index + 1)) }
+                db.update(
+                    TABLE_PL_SONG,
+                    values,
+                    "$COL_PS_PLAYLIST_ID = ? AND $COL_PS_SONG_KEY = ?",
+                    arrayOf(playlistId, key),
+                )
+            }
+            orderedSongKeys.forEachIndexed { index, key ->
+                val values = ContentValues().apply { put(COL_PS_POSITION, index) }
+                db.update(
+                    TABLE_PL_SONG,
+                    values,
+                    "$COL_PS_PLAYLIST_ID = ? AND $COL_PS_SONG_KEY = ?",
+                    arrayOf(playlistId, key),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
      * 批量追加（多选「加入到歌单」）：一个事务、两次查询，返回真的加进去的条数。
      *
      * 逐首调 [appendPlaylistSong] 是 N 个事务 + N 次 `MAX(position)` 查询；

@@ -28,10 +28,9 @@ MainActivity（唯一 Activity）
       │   ├ SearchScreen / DownloadsScreen / MoreSettingsScreen / PlaylistParseScreen
       │   ├ LocalLibraryScreen（本地曲库主页）
       │   └ detailStack 槽位：栈底→栈顶逐层渲染（云端详情 + 本地四页共用这一条）
-      └ 浮层，自底向上（Overlay.RENDER_ORDER）
-         GlobalOverlays → MenuDrawer → DownloadQueue → MiniPlayer → PlayerOverlay
-         → SongActionsSheet → ArtistPickerSheet → QualityPicker(下载) → QualityPicker(批量)
-         → QueueSheet → ContactModal → 下载中 toast
+      └ 浮层，自底向上（`core/routing/OverlayStack.kt` 的 `RENDER_ORDER`，由 `BACK_PRIORITY` 派生）
+         顺序不在这里复述 —— 复述过的那份曾经漏项且与代码长期对不上。
+         看 `BACK_RULES` 一张表即可：它是返回优先级（高→低），逆序就是绘制顺序。
 
 core/      播放引擎 / 全局状态 / 路由 / 平台能力 / 工具
 data/      模型 / 各平台 API / 仓库 / 下载 / 缓存 / 本地曲库
@@ -49,7 +48,7 @@ ui/theme   设计令牌：Color / Dimens / Type / Motion / Theme
 | `core/audio/apple` | Apple 播放专用链路 | `ApplePlaybackServer`（本机 HLS 代理，端口一次性）、`AppleVariant`（档位/降级）、`AppleMp4`、`TemariDecryptor` |
 | `core/audio/dsp` | 重采样 / 调音处理器 | `SincResamplerAudioProcessor`、`TuningAudioProcessor`、`NativeDsp` |
 | `core/state` | 全部 ViewModel 状态 | `PlayerState`（队列+续播）、`UiState`（**detailStack**）、`MoreSettingsState`、`DownloadState`、`KkboxState`、`QobuzState` |
-| `core/routing` | 覆盖层顺序与返回裁决（纯数据） | `OverlayStack`（`Overlay.RENDER_ORDER`、`BackTarget`、`handleBack`）、`AppRouter` |
+| `core/routing` | 覆盖层顺序与返回裁决（纯数据） | `OverlayStack`（`BACK_RULES` / `BACK_PRIORITY` / `RENDER_ORDER` / `BackTarget` / `handleBack`）、`AppRouter` |
 | `core/platform` | 系统集成 | `StoragePermission`、`MediaStoreScan`、`BatteryOptimization`、`AppExit` |
 | `core/util` | 歌词解码/解析、取色、下载队列 | `LrcParser`、`QrcDes`/`KrcDes`/`LrcxDes`、`ColorExtractor` |
 | `data/model` | 领域模型 | `Models.kt`（`Song` / `Album` / `Quality` / `MusicPlatform` …） |

@@ -41,6 +41,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,6 +56,7 @@ import com.annieplayer.annie_music.kt.data.favorites.PlaylistScope
 import com.annieplayer.annie_music.kt.data.favorites.UserPlaylist
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
@@ -120,6 +124,7 @@ internal fun NewPlaylistDialog(
         }
     }
 
+    UnscaledContent {
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(text = "新建播放列表", style = AnnieTypography.dialogTitle) },
@@ -180,6 +185,7 @@ internal fun NewPlaylistDialog(
                     if (title.isEmpty()) {
                         Text(
                             text = "播放列表标题",
+                            modifier = Modifier.clearAndSetSemantics { },
                             color = AppColors.white30,
                             fontSize = AppFontSize.size15,
                         )
@@ -196,7 +202,9 @@ internal fun NewPlaylistDialog(
                         ),
                         cursorBrush = SolidColor(AppColors.heart),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "播放列表标题" },
                     )
                 }
             }
@@ -217,6 +225,7 @@ internal fun NewPlaylistDialog(
         },
         containerColor = AppColors.surface,
     )
+    }
 }
 
 /** 相机剪影（圆角机身 + 顶部取景凸起 + 镜头圈）—— 核心图标集里没有 PhotoCamera */

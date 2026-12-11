@@ -8,6 +8,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
@@ -79,6 +81,7 @@ fun SheetBackButton(
     Box(
         modifier = modifier
             .clickableNoRipple(onClose)
+            .semantics { contentDescription = "返回" }
             .padding(AppSpacing.sp4),
     ) {
         DetailChevronLeft(

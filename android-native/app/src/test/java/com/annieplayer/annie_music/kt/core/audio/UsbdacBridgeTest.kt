@@ -210,7 +210,10 @@ class UsbdacBridgeTest {
 
     @Test
     fun pcm_request_rejects_encodings_the_direct_path_cannot_take() {
-        assertNull(usbdacPcmRequest(48_000, 2, C.ENCODING_PCM_FLOAT, RatePolicy.EXACT))
+        val float = usbdacPcmRequest(48_000, 2, C.ENCODING_PCM_FLOAT, RatePolicy.EXACT)
+        assertEquals(StreamEncoding.PCM_FLOAT32, float?.encoding)
+        assertEquals(48_000, float?.sampleRate)
+        assertNull(usbdacPcmRequest(48_000, 2, C.ENCODING_PCM_8BIT, RatePolicy.EXACT))
         assertNull(usbdacPcmRequest(0, 2, C.ENCODING_PCM_16BIT, RatePolicy.EXACT))
         assertNull(usbdacPcmRequest(48_000, 0, C.ENCODING_PCM_16BIT, RatePolicy.EXACT))
     }

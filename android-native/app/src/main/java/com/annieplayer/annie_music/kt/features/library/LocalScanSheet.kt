@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.features.library
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -45,6 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +58,7 @@ import com.annieplayer.annie_music.kt.data.local.LocalScanIndex
 import com.annieplayer.annie_music.kt.data.local.LocalScanSettings
 import com.annieplayer.annie_music.kt.data.local.friendlyDirPath
 import com.annieplayer.annie_music.kt.data.local.isStorageRootPath
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -64,7 +68,15 @@ import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
+import com.annieplayer.annie_music.kt.widgets.OverlayShell
 import com.annieplayer.annie_music.kt.widgets.SheetBackButton
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.rescanButtonLabel
+import com.annieplayer.annie_music.kt.widgets.RescanAnnouncement
+import com.annieplayer.annie_music.kt.widgets.SwitchStateOff
+import com.annieplayer.annie_music.kt.widgets.SwitchStateOn
+import com.annieplayer.annie_music.kt.widgets.blockTouches
+import com.annieplayer.annie_music.kt.widgets.swallowTouches
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +104,7 @@ fun LocalScanSheet(
     var cacheDirs by remember { mutableStateOf(0) }
     var flash by remember { mutableStateOf<String?>(null) }
     var rescanning by remember { mutableStateOf(false) }
+    RescanAnnouncement(rescanning)
     var sawScanning by remember { mutableStateOf(false) }
 
     LaunchedEffect(scanning) {
@@ -162,7 +175,7 @@ fun LocalScanSheet(
         onApplyScope()
     }
 
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "文件扫描", onBack = onClose)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -183,7 +196,7 @@ fun LocalScanSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickableNoRipple { }
+                .swallowTouches().blockTouches()
                 .background(AppColors.scrim50),
         )
         Column(
@@ -191,7 +204,6 @@ fun LocalScanSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                .clickableNoRipple { }
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
@@ -225,6 +237,9 @@ fun LocalScanSheet(
                 }
                 Box(
                     modifier = Modifier
+                        .clearAndSetSemantics {
+                            contentDescription = rescanButtonLabel(rescanning || scanning)
+                        }
                         .clickableNoRipple {
                             if (!rescanning && !scanning) {
                                 rescanning = true
@@ -235,7 +250,7 @@ fun LocalScanSheet(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_action_rescan),
-                        contentDescription = if (rescanning || scanning) "重扫中" else "重新扫描",
+                        contentDescription = null,
                         tint = if (rescanning || scanning) AppColors.white38 else AppColors.white,
                         modifier = Modifier
                             .size(AppIconSize.icon24)
@@ -250,7 +265,7 @@ fun LocalScanSheet(
                     start = AppSpacing.sp16,
                     end = AppSpacing.sp16,
                     top = AppSpacing.sp4,
-                    bottom = AppSpacing.sheetBottomInset,
+                    bottom = AdaptiveLayout.sheetBottomInset(),
                 ),
             ) {
                 item(key = "rules") {
@@ -316,6 +331,7 @@ fun LocalScanSheet(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(AppRadius.r8))
                                 .background(AppColors.primary.copy(alpha = 0.15f))
+                                .a11yRowLabel("添加排除目录")
                                 .clickableRipple { picker.launch(null) }
                                 .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp6),
                         ) {
@@ -354,6 +370,7 @@ fun LocalScanSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .a11yRowLabel("清空排除目录")
                                 .clickableRipple { LocalScanExclusions.clear() }
                                 .padding(
                                     start = AppSpacing.sp4,
@@ -486,6 +503,7 @@ private fun ScanSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickableNoRipple { onToggle(!checked) }
+            .semantics { stateDescription = if (checked) SwitchStateOn else SwitchStateOff }
             .padding(vertical = AppSpacing.sp6),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -521,6 +539,7 @@ private fun ScanSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onToggle,
+            modifier = Modifier.clearAndSetSemantics { },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = AppColors.background,
                 checkedTrackColor = AppColors.white,
@@ -537,6 +556,7 @@ private fun ScanActionRow(label: String, value: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .a11yRowLabel(if (value.isBlank()) label else "$label，$value")
             .clickableRipple(onClick)
             .padding(vertical = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,

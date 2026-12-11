@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +18,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.data.CacheCategory
 import com.annieplayer.annie_music.kt.data.CacheItem
@@ -57,20 +58,20 @@ fun CacheClearModal(
 ) {
     if (!visible) return
 
-    // 返回键关闭（与 ContactModal 一致；弹窗自身处理，无需进 OverlayStack）
-    BackHandler { if (!clearing) onClose() }
+    OverlayShell(visible = visible, title = "清除缓存", onBack = { if (!clearing) onClose() })
 
     val totalBytes = items.sumOf { it.bytes }
     val selectedBytes = items.filter { it.category in selected }.sumOf { it.bytes }
 
+    AnnounceText(if (loading) null else "共 " + menuFormatBytes(totalBytes) + "，可逐项选择清理")
+
     Box(modifier = modifier.fillMaxSize()) {
         // 遮罩：只吞点击，**不关闭**（退出只走返回手势 / 「取消」按钮）
-        // `clickableNoRipple` 必须保留：吃掉触摸、阻止点击穿透到下层页面。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(AppColors.scrim60)
-                .clickableNoRipple { },
+                .swallowTouches().blockTouches(),
         )
 
         // 居中卡片（吞掉卡片内空白点击）
@@ -79,7 +80,6 @@ fun CacheClearModal(
                 .align(Alignment.Center)
                 .fillMaxWidth(0.88f)
                 .background(AppColors.modalPanel, RoundedCornerShape(AppRadius.r20))
-                .clickableNoRipple { }
                 .padding(horizontal = AppSpacing.sp20, vertical = AppSpacing.sp24),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -134,6 +134,7 @@ fun CacheClearModal(
                     // 取消
                     Box(
                         modifier = Modifier
+                            .a11yRowLabel("取消")
                             .clickableNoRipple { if (!clearing) onClose() }
                             .background(AppColors.glass, RoundedCornerShape(AppRadius.card))
                             .padding(horizontal = AppSpacing.sp24, vertical = AppSpacing.sp10),
@@ -150,6 +151,9 @@ fun CacheClearModal(
                     val canClear = !clearing && !loading && selected.isNotEmpty() && selectedBytes > 0L
                     Box(
                         modifier = Modifier
+                            .a11yRowLabel(
+                                if (clearing) "清理中" else "清理所选，共 " + menuFormatBytes(selectedBytes),
+                            )
                             .clickableNoRipple { if (canClear) onConfirm() }
                             .background(
                                 if (canClear) AppColors.primary else AppColors.white12,
@@ -186,7 +190,12 @@ private fun CacheClearRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickableNoRipple { if (enabled) onToggle() },
+            .selectableSegment(
+                label = "$label，${menuFormatBytes(bytes)}",
+                isSelected = checked,
+                onClick = { if (enabled) onToggle() },
+                enabled = enabled,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (checked) {

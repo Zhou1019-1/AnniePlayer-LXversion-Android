@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -551,19 +552,17 @@ private fun SingerDetailContent(
         st.selectedSongs.clear()
     }
 
+    SelectionModeAnnouncement(st.selectMode)
+
     Box(modifier = modifier.fillMaxSize()) {
         // ── 遮罩（Flutter: Color(0x80000000)，点击不关闭） ──
-        Box(modifier = Modifier.fillMaxSize().background(AppColors.scrim50))
+        Box(modifier = Modifier.fillMaxSize().background(AppColors.scrim50).swallowTouches())
 
         // ── 面板：150ms 从底部滑入（对齐 TweenAnimationBuilder 的 Offset(0, t)） ──
         // 面板自身不再铺不透明底色（原 AppColors.background），由底层氛围背景直接可见。
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // 吞掉面板空白处的点击：本浮层盖在歌手搜索结果之上，若不吞，未命中可点子元素的
-                // 触摸会**漏给下层列表**（真机复现：点「待下载歌曲」那片区域跳到了下一个歌手）。
-                // 整屏的指针拦截由宿主页面栈统一做；面板自己再吃一层，面板内部的空白同样不漏。
-                .clickableNoRipple { }
                 .graphicsLayer { translationY = slide.value * size.height },
         ) {
             // ── 背景：跟随**歌手自己的封面**的氛围色（LunaBeat 规则），不跟正在播放的歌曲。
@@ -628,9 +627,13 @@ private fun SingerDetailContent(
                     }
                     DetailTopBar(
                         onClose = { requestClose() },
+                        announceAs = pageEnteredLabel("歌手", data.name),
                         title = when (page) {
                             SingerDetailPage.songs -> "全部单曲"
-                            SingerDetailPage.albums -> "全部专辑"
+                            SingerDetailPage.albums -> when (albumSection) {
+                                AlbumGroup.singlesEps -> "全部$SINGLES_EPS_TITLE"
+                                AlbumGroup.albums, null -> "全部$ALBUMS_TITLE"
+                            }
                             SingerDetailPage.overview -> null
                         },
                         count = if (page != SingerDetailPage.songs || st.songs.isEmpty()) {
@@ -642,6 +645,15 @@ private fun SingerDetailContent(
                             MultiSelectHeaderActions(
                                 count = if (page == SingerDetailPage.songs) st.selectedSongs.size else 0,
                                 onClear = { st.clearSelection() },
+                                allSelected = st.songs.isNotEmpty() &&
+                                    st.selectedSongs.size == st.songs.size,
+                                onToggleSelectAll = {
+                                    if (st.selectedSongs.size == st.songs.size) {
+                                        st.clearSelection()
+                                    } else {
+                                        st.selectAllSongs()
+                                    }
+                                },
                                 onOpenActions = { openMultiSelectSheet() },
                             )
                         },
@@ -914,6 +926,7 @@ private fun SingerDetailHeroVideo(
                 videoUrl = motionCover,
                 previewUrl = avatarUrl,
                 modifier = Modifier.fillMaxSize(),
+                label = "歌手头像",
             )
         } else if (avatarUrl.isEmpty() || avatarFailed) {
             SingerDetailPersonOutline(
@@ -1042,6 +1055,7 @@ private fun SingerDetailSectionHeader(title: String, onSeeAll: (() -> Unit)? = n
         Row(
             modifier = Modifier
                 .weight(1f, fill = false)
+                .then(if (onSeeAll != null) Modifier.a11yRowLabel("$title，查看全部") else Modifier)
                 .then(if (onSeeAll != null) Modifier.clickableRipple(onSeeAll) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1134,11 +1148,7 @@ private fun SingerDetailSongs(
                         onPlay = onPlay,
                         onDownload = onDownload,
                         onToggle = onToggle,
-                        onLongSelect = { longPressed ->
-                            // 长按 = 进入多选并选中该行（「已选中不重复触发」逻辑在行内保留）
-                            st.selectMode = true
-                            onToggle(longPressed)
-                        },
+                        onLongSelect = { st.selectMode = true },
                     )
                 }
                 // 底部状态行：续拉进度 / 到底了。列表在变长，滚动位置不受影响
@@ -1222,6 +1232,7 @@ private fun SingerDetailSongRow(
     leadingSpace: Dp = AppSpacing.sp12,
 ) {
     val haptic = LocalHapticFeedback.current
+    val selection = rememberSelectionRow(selectionMode, selected) { onToggle(song) }
     // 与专辑详情 / 歌单详情 / 本地曲库对齐：单栏长列表的「正在播放」用中性灰，
     // 动效统一是序号列的等化器（PlayingIndicator），不再用封面上的白色三角。
     val playingTint = AppColors.playingGray
@@ -1234,6 +1245,7 @@ private fun SingerDetailSongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .selectionEntryBounds(selection.entry)
             .then(
                 when {
                     // 竖条贴行左边界（内缩 2dp），与封面之间留出 10dp 空隙
@@ -1249,8 +1261,19 @@ private fun SingerDetailSongRow(
             modifier = Modifier
                 .weight(1f)
                 .height(AppSize.detailRowHeight)
+                .semantics {
+                    contentDescription = songRowA11yLabel(
+                        title = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        index = if (showIndex) index else null,
+                        playing = isActive,
+                        selecting = selectionMode,
+                        selected = selected,
+                    )
+                }
                 .combinedClickableNoRipple(
-                    onTap = { if (selectionMode) onToggle(song) else onPlay(song) },
+                    onTap = { if (selectionMode) selection.tap() else onPlay(song) },
                     onLongClick = {
                         // 对齐 Dart：已选中时长按不再触发（不重复震动 / 不取消选中）
                         if (!selected) {
@@ -1269,7 +1292,7 @@ private fun SingerDetailSongRow(
             Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 if (showIndex) {
                     Box(
-                        modifier = Modifier.width(AppSpacing.sp28),
+                        modifier = Modifier.width(AppSpacing.sp28).clearAndSetSemantics { },
                         contentAlignment = Alignment.Center,
                     ) {
                         // 播放中：序号换成等化器（与 AlbumDetailSongRow / LocalSongRow 一致）
@@ -1302,7 +1325,7 @@ private fun SingerDetailSongRow(
                 }
                 Spacer(modifier = Modifier.width(AppSpacing.sp10))
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).clearAndSetSemantics { },
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.Start,
                 ) {
@@ -1328,7 +1351,7 @@ private fun SingerDetailSongRow(
 
         // 行尾槽位：多选态 = 勾选框；常态 = 下载中环 / ⋮
         if (selectionMode) {
-            SelectCheckBox(checked = selected, onToggle = { onToggle(song) })
+            SelectCheckBox(label = song.title, checked = selected, onToggle = { onToggle(song) })
         } else {
             // ♥ · ⋮：收藏状态由宿主经 `LocalSongLike` 注入；下载中 ⋮ 换旋转环
             SongRowActions(
@@ -1412,6 +1435,7 @@ private fun SingerDetailAlbums(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .a11yRowLabel(if (st.albumSortAsc) "排序方向，当前升序，点按切换为降序" else "排序方向，当前降序，点按切换为升序")
                 .clickableRipple(onSortToggle)
                 .padding(start = AppSpacing.sp8, end = AppSpacing.sp8, bottom = AppSpacing.sp6),
             horizontalArrangement = Arrangement.End,

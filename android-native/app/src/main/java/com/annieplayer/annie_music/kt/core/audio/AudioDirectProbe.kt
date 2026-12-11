@@ -764,7 +764,16 @@ object AudioDirectProbe {
         controller: AudioOutputController?,
     ): DirectCapabilities {
         val nativeRate = controller?.nativeSampleRate() ?: 0
-        val deviceRates = controller?.currentOutputDevice()?.sampleRates.orEmpty()
+        val bluetooth = if (controller?.currentRoute() == AudioRoute.bluetooth) {
+            BluetoothCodec.info.value
+        } else {
+            null
+        }
+        val deviceRates = if (bluetooth != null && bluetooth.sampleRate > 0) {
+            listOf(bluetooth.sampleRate)
+        } else {
+            controller?.currentOutputDevice()?.sampleRates.orEmpty()
+        }
         val rates = (deviceRates + CANDIDATE_RATES.toList())
             .filter { it in 8_000..768_000 }
             .distinct()
@@ -782,7 +791,19 @@ object AudioDirectProbe {
             sinkRates = probeSinkRates(controller, deviceRates),
             deviceLabel = buildString {
                 val device = controller?.currentOutputDevice()
-                if (device == null) {
+                if (bluetooth != null) {
+                    append(device?.name?.ifEmpty { "蓝牙设备" } ?: "蓝牙设备")
+                    append("（蓝牙 ")
+                    append(bluetooth.codecName)
+                    if (bluetooth.bitsPerSample > 0) {
+                        append(" · ")
+                        append(bluetooth.sampleRate.takeIf { it > 0 }?.toString() ?: "率未协商")
+                        append(" Hz · ")
+                        append(bluetooth.bitsPerSample)
+                        append(" bit")
+                    }
+                    append("）")
+                } else if (device == null) {
                     append("未知")
                 } else {
                     append(device.name.ifEmpty { "设备 #${device.id}" })

@@ -38,6 +38,9 @@ android {
                 storePassword = signingProps.getProperty("storePassword")
                 keyAlias = signingProps.getProperty("keyAlias")
                 keyPassword = signingProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -80,6 +83,10 @@ android {
     }
 
     packaging {
+        resources {
+            excludes += "DebugProbesKt.bin"
+            excludes += "kotlin-tooling-metadata.json"
+        }
         jniLibs {
             // `libc++_shared.so` 有两个来源：
             //   · 本工程 CMake（NDK 27）的 STL 运行时会自动打包一份
@@ -160,6 +167,36 @@ val buildTemari = tasks.register<Exec>("buildTemari") {
 
 tasks.named("preBuild") { dependsOn(buildTemari) }
 
+val usbdacDir = rootProject.file("native/usbdac")
+val usbdacSo = file("src/main/jniLibs/arm64-v8a/libusbdac.so")
+
+val buildUsbdac = tasks.register<Exec>("buildUsbdac") {
+    group = "build"
+    description = "交叉编译 native/usbdac（Rust）→ jniLibs/arm64-v8a/libusbdac.so"
+    workingDir = usbdacDir
+    inputs.files(
+        fileTree(File(usbdacDir, "crates")) {
+            exclude("usbdac-core/LICENSE", "usbdac-core/NOTICE")
+        },
+        File(usbdacDir, "Cargo.toml"),
+        File(usbdacDir, "Cargo.lock"),
+        File(usbdacDir, "build-android.ps1"),
+        File(usbdacDir, "vendor/libusb1-sys/Cargo.toml"),
+        File(usbdacDir, "vendor/libusb1-sys/libusb/libusb/os/linux_usbfs.c"),
+    )
+    outputs.file(usbdacSo)
+    onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
+    commandLine(
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        File(usbdacDir, "build-android.ps1").absolutePath,
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildUsbdac) }
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
@@ -238,7 +275,7 @@ dependencies {
     // DT_NEEDED 与符号版本（`avcodec_open2@LIBAVCODEC_62`）必须与 libav*.so 的 major 对齐，
     // 自己重写这套 JNI 不划算。改动只发生在「libav 那 7 个 so」这一层。
     implementation(files("libs/ffmpeg-kit-audio-8.1.9.jar"))
-    implementation(files("libs/usbdac-0.2.6.aar"))
+    implementation(project(":usbdac-lib"))
     // ffmpeg-kit 的**运行时硬依赖**：`FFmpegKitConfig` 的静态初始化会直接引用
     // `com.arthenica.smartexception.java.Exceptions`，缺了它就是
     // `NoClassDefFoundError` → `FFmpegKitConfig.<clinit>` 失败 → 之后**所有**

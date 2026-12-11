@@ -34,11 +34,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -50,7 +55,9 @@ import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppShadow
 import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.selectableLabel
 import com.annieplayer.annie_music.kt.widgets.glassPanel
 
 /**
@@ -91,7 +98,7 @@ internal fun BoxScope.HomeSourceSwitchButton(label: String, onTap: () -> Unit) {
                 // 直接用 sheetBottomInset 会贴着底栏；再抬 1.5 个自身高度（66dp）让它是
                 // 浮在列表右下角的按钮、而不是压在底栏上的一条边。
                 // 列表底部留白（searchListBottomInset = 200）必须 ≥ 本值 + 按钮高 44。
-                bottom = AppSpacing.sheetBottomInset + AppSize.detailDownloadBarHeight * 1.5f,
+                bottom = AdaptiveLayout.sheetBottomInset() + AppSize.detailDownloadBarHeight * 1.5f,
             )
             .height(AppSize.detailDownloadBarHeight)
             // 底色按用户要求提到 50%：主页现在有一整排 168dp 封面卡从按钮底下滚过，
@@ -102,6 +109,7 @@ internal fun BoxScope.HomeSourceSwitchButton(label: String, onTap: () -> Unit) {
                 tint = AppColors.surfaceLight.copy(alpha = 0.5f),
             )
             .clickableRipple(onTap)
+            .semantics { contentDescription = "平台选择，当前 $label" }
             .padding(horizontal = AppSpacing.sp16),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -109,6 +117,7 @@ internal fun BoxScope.HomeSourceSwitchButton(label: String, onTap: () -> Unit) {
         Spacer(modifier = Modifier.width(AppSpacing.sp8))
         Text(
             text = label,
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.white,
             fontSize = AppFontSize.base,
             fontWeight = AppFontWeight.medium,
@@ -217,6 +226,7 @@ private fun HomeForeignModeButton(label: String, active: Boolean, onTap: () -> U
     Box(
         modifier = Modifier
             .background(background, RoundedCornerShape(AppRadius.r10))
+            .a11yRowLabel(selectableLabel(label, active))
             .clickableRipple(onTap)
             .padding(horizontal = AppSpacing.sp22, vertical = HomeForeignTabPadV),
         contentAlignment = Alignment.Center,
@@ -295,11 +305,22 @@ private fun HomeLinkTextField(
             cursorBrush = SolidColor(AppColors.primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onSubmit() }),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = hint },
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = hint,
+                            modifier = Modifier.clearAndSetSemantics { },
+                            color = AppColors.white30,
+                            fontSize = AppFontSize.size15,
+                        )
+                    }
+                    inner()
+                }
+            },
         )
-        // 占位提示（输入为空时）
-        if (value.isEmpty()) {
-            Text(text = hint, color = AppColors.white30, fontSize = AppFontSize.size15)
-        }
     }
 }

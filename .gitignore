@@ -100,4 +100,14 @@ _scr/
 # 签名口令文件：密钥库本体由上方全局规则覆盖（CI 走 Environment Secret）
 keystore.properties
 
+# usbdac 的 Rust 产物不入库：由 buildUsbdac 在打包时编译（需要 cargo）
+android-native/app/src/main/jniLibs/arm64-v8a/libusbdac.so
+# cargo target（本机已 700 MB+）与脚本产出的 .so 输出目录，都不入库
+android-native/native/usbdac/target/
+android-native/native/usbdac/jniLibs/
+# 这两份是 Windows 上无法读取的 0 字节 reparse point（cargo vendor 留下的坏链接），
+# git 连哈希都算不出来；许可信息见同目录 README.md 与各 crate 的 Cargo.toml
+android-native/native/usbdac/crates/usbdac-core/LICENSE
+android-native/native/usbdac/crates/usbdac-core/NOTICE
+
 

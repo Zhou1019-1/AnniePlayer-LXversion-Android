@@ -85,35 +85,6 @@ target_link_libraries(annieoboe
         ${android-lib}
         ${opensles-lib})
 
-# libusb（thirdparty/libusb，1.0.27 + 官方 android/config.h），编成 libusb-1.0.so。
-# 没有 autotools 依赖，源文件清单固定；udev / netlink 在 Android 上都不用。
-add_library(libusb SHARED
-        thirdparty/libusb/core.c
-        thirdparty/libusb/descriptor.c
-        thirdparty/libusb/io.c
-        thirdparty/libusb/sync.c
-        thirdparty/libusb/strerror.c
-        thirdparty/libusb/hotplug.c
-        thirdparty/libusb/os/linux_usbfs.c
-        thirdparty/libusb/os/events_posix.c
-        thirdparty/libusb/os/threads_posix.c)
-set_target_properties(libusb PROPERTIES OUTPUT_NAME "usb-1.0")
-target_include_directories(libusb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/libusb)
-target_compile_options(libusb PRIVATE -O2 -Wall -Wno-unused-parameter -Wno-sign-compare)
-target_link_libraries(libusb ${log-lib})
-
-# USB 独占。单独成库：libusb 或 USB 相关加载失败不该拖累调音与软解。
-add_library(annieuac SHARED native-uac.cpp)
-target_include_directories(annieuac PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/libusb)
-target_compile_options(annieuac PRIVATE -O3 -Wall)
-target_link_libraries(annieuac libusb ${log-lib} ${dl-lib})
-
-# DAP 内置 DAC 直通。又单独一个库，理由与 annieuac 一致：
-# 它调的是**非公开 ABI**（`libaudioclient.so` 的 C++ `AudioTrack`），符号面随 ROM 变；
-# 加载失败只该意味着"这条路不可用"，不能连带把调音/软解拖下水。
-#
-# 不链 libaudioclient：那会写进 DT_NEEDED，而 NDK 里也没有对应 stub。全部走
-# `dl_iterate_phdr` + 解析 `.dynsym`（见文件头）。
 add_library(anniedap SHARED native-dap-dsd.cpp)
 target_compile_options(anniedap PRIVATE -O3 -fno-exceptions -fno-rtti -Wall)
 target_link_libraries(anniedap ${log-lib} ${dl-lib})

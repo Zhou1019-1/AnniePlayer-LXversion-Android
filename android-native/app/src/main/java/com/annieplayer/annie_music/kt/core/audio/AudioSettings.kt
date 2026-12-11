@@ -245,7 +245,8 @@ data class AudioOutputStatus(
             val base = when (route) {
                 AudioRoute.bluetooth ->
                     bluetoothCodec.takeIf { it.isNotEmpty() && !it.startsWith("未知") } ?: "蓝牙"
-                AudioRoute.usb -> "USB"
+                AudioRoute.usb ->
+                    if (effectivePath == SinkKind.usbUac) "USB 独占" else "USB"
                 AudioRoute.wired -> "有线"
                 AudioRoute.speaker -> "扬声器"
                 else -> "系统混音"

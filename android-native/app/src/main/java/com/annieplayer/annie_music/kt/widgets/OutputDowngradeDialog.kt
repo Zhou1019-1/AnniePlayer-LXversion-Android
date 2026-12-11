@@ -9,6 +9,7 @@ import com.annieplayer.annie_music.kt.core.audio.DowngradeNotice
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 
 /**
  * 输出降级提示。**样式与「退出安妮音乐盒？」一致**：同一套 `AlertDialog`、
@@ -22,6 +23,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
  */
 @Composable
 fun OutputDowngradeDialog(notice: DowngradeNotice, onDismiss: () -> Unit) {
+    UnscaledContent {
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = false),
@@ -54,4 +56,5 @@ fun OutputDowngradeDialog(notice: DowngradeNotice, onDismiss: () -> Unit) {
             }
         },
     )
+    }
 }

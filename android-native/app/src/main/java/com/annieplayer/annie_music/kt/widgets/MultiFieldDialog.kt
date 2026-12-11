@@ -32,12 +32,16 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
@@ -86,6 +90,7 @@ fun MultiFieldDialog(
     var values by remember(visible, initials) { mutableStateOf(initials) }
     var showPassword by remember(visible) { mutableStateOf(false) }
 
+    UnscaledContent {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = title, style = AnnieTypography.dialogTitle) },
@@ -125,11 +130,14 @@ fun MultiFieldDialog(
                                     },
                                     imeAction = field.imeAction,
                                 ),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = field.hint },
                             )
                             if (values.getOrElse(index) { "" }.isEmpty()) {
                                 Text(
                                     text = field.hint,
+                                    modifier = Modifier.clearAndSetSemantics { },
                                     color = AppColors.white30,
                                     fontSize = AppFontSize.size15,
                                 )
@@ -139,6 +147,7 @@ fun MultiFieldDialog(
                             Box(
                                 modifier = Modifier
                                     .clickable { showPassword = !showPassword }
+                                    .semantics { contentDescription = if (showPassword) "隐藏密码" else "显示密码" }
                                     .padding(AppSpacing.sp8),
                             ) {
                                 PasswordEyeGlyph(
@@ -180,6 +189,7 @@ fun MultiFieldDialog(
         },
         containerColor = AppColors.surface,
     )
+    }
 }
 
 /**

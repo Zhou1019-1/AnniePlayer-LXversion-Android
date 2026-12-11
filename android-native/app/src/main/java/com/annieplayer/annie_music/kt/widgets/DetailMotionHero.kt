@@ -42,6 +42,7 @@ internal fun DetailMotionHeroVideo(
     cover: String,
     tallCover: String,
     motionCover: String,
+    label: String = "封面",
     placeholderIconSize: Dp = AppIconSize.icon48,
 ) {
     var coverFailed by remember(cover) { mutableStateOf(false) }
@@ -73,11 +74,12 @@ internal fun DetailMotionHeroVideo(
                 videoUrl = motionCover,
                 previewUrl = tallCover.ifEmpty { cover },
                 modifier = Modifier.fillMaxSize(),
+                label = label,
             )
 
             else -> AsyncImage(
                 model = tallCover.ifEmpty { cover },
-                contentDescription = null,
+                contentDescription = label,
                 contentScale = ContentScale.Crop,
                 onError = { coverFailed = true },
                 modifier = Modifier.fillMaxSize(),

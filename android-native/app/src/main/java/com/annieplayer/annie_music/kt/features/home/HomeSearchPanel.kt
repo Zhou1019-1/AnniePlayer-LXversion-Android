@@ -32,6 +32,7 @@ import com.annieplayer.annie_music.kt.widgets.AlbumSearchResults
 import com.annieplayer.annie_music.kt.widgets.AppleCountryButton
 import com.annieplayer.annie_music.kt.widgets.ModeDropdown
 import com.annieplayer.annie_music.kt.widgets.ModeDropdownMode
+import com.annieplayer.annie_music.kt.widgets.OnDropdownDismissRequest
 import com.annieplayer.annie_music.kt.widgets.SearchBarField
 import com.annieplayer.annie_music.kt.widgets.SingerSearchResults
 import com.annieplayer.annie_music.kt.widgets.SongSearchResults
@@ -100,6 +101,7 @@ internal fun HomeSearchPanel(
                     onToggle = { modePickerVisible = !modePickerVisible },
                     onSelect = { handleModeSelect(it) },
                 )
+                OnDropdownDismissRequest { modePickerVisible = false }
                 Spacer(modifier = Modifier.width(AppSpacing.sp8))
                 SearchBarField(
                     value = queryText,
@@ -135,6 +137,8 @@ internal fun HomeSearchPanel(
                         onPlay = { song, songs -> handlePlaySong(song, songs) },
                         onDownload = { dl.openActions(it) },
                         onToggleSelect = { handleToggleSelect(it) },
+                        onLongSelect = { handleBeginSelection() },
+                        selectionMode = selection.selecting,
                         onLoadMore = { page ->
                             searchSongs(searchPlatform, songSubmitted, page)
                         },

@@ -15,15 +15,15 @@ import androidx.compose.ui.Modifier
  * QobuzTokenSheet → KkboxAccountSheet → 页面栈（pageStack）。
  *
  * 关键约束（载荷相关，不得重排）：
- * - 页面栈（[pageStack]）整体位于其余插槽之后，即 `Overlay.RENDER_ORDER`
- *   的 `GLOBAL_OVERLAYS` 层内、`MENU_DRAWER` 之下。子页面的相对顺序不再是固定声明，
+ * - 页面栈（[pageStack]）整体位于其余插槽之后：本挂载器整体夹在基础内容列与
+ *   `MenuDrawer` 之间，子页面的相对顺序不再是固定声明，
  *   而是由宿主的 `pageStack` 按「栈底→栈顶」动态渲染（栈顶盖住下层并先消费返回）。
  * - **下载任务页（DownloadQueueSheet）不在本挂载器内**：它需要盖住侧边抽屉且抽屉不关闭，
- *   由宿主声明在 `MenuDrawer` 之后（见 `Overlay.RENDER_ORDER` 的 [Overlay.DOWNLOAD_QUEUE]）。
+ *   由宿主声明在 `MenuDrawer` 之后（对应 `BACK_RULES` 里 `downloadQueue` 高于 `menuDrawer`）。
  * - **音质选择（[QualityPickerSheet]）不在这里**：它需要在全屏播放页之上才能点选，
  *   由宿主在更上层单独挂载（对齐 Dart `global_overlays.dart` 的注释约定）。
- * - 对应 `core/routing/OverlayStack.kt` 的 `Overlay.RENDER_ORDER`：本挂载器整体即
- *   `GLOBAL_OVERLAYS` 这一层，位于 `COLUMN`（基础内容）之上、`MENU_DRAWER` 之下。
+ * - 对应 `core/routing/OverlayStack.kt` 的 `RENDER_ORDER`：本挂载器整体就是基础内容列
+ *   之上、`MenuDrawer` 之下的那一段。
  *
  * 迁移完成前保留插槽，是为了不引用尚未存在的 Composable 而破坏构建。
  */

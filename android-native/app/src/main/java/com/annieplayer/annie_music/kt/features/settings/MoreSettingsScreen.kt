@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.features.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,8 +14,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +58,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +80,7 @@ import com.annieplayer.annie_music.kt.data.model.Quality
 import com.annieplayer.annie_music.kt.data.playQualityAutoLabelOf
 import com.annieplayer.annie_music.kt.data.playQualityLabelOf
 import com.annieplayer.annie_music.kt.data.playQualityTiersOf
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -85,8 +88,10 @@ import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
+import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.DropdownPopup
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.DropdownController
 import com.annieplayer.annie_music.kt.widgets.DropdownOption
 import com.annieplayer.annie_music.kt.widgets.DropdownOptionRow
@@ -95,8 +100,15 @@ import com.annieplayer.annie_music.kt.widgets.DropdownValueWidth
 import com.annieplayer.annie_music.kt.widgets.dropdownFontSizeFor
 import com.annieplayer.annie_music.kt.widgets.InfoGlyph
 import com.annieplayer.annie_music.kt.widgets.rememberDropdownController
+import com.annieplayer.annie_music.kt.widgets.OverlayShell
 import com.annieplayer.annie_music.kt.widgets.SheetBackButton
+import com.annieplayer.annie_music.kt.widgets.blockTouches
+import com.annieplayer.annie_music.kt.widgets.swallowTouches
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.switchRowSemantics
+import com.annieplayer.annie_music.kt.widgets.ExpandedStateOff
+import com.annieplayer.annie_music.kt.widgets.ExpandedStateOn
+import com.annieplayer.annie_music.kt.widgets.ExpandAnnouncement
 
 /** 分组展开后子项错峰进场延迟 */
 private const val MoreSettingsItemStaggerMillis = 25
@@ -284,8 +296,6 @@ fun moreSettingsGroups(
     onToggleSaveLrcFile: (Boolean) -> Unit,
     usbExclusive: Boolean = false,
     onToggleUsbExclusive: (Boolean) -> Unit = {},
-    usbdacDirect: Boolean = true,
-    onToggleUsbdacDirect: (Boolean) -> Unit = {},
     aaudioExclusive: Boolean = false,
     onToggleAaudioExclusive: (Boolean) -> Unit = {},
     /** 该通路的开关（按源采样率 / Bit Perfect）。开关是**意愿**，不随设备自动关 */
@@ -416,31 +426,9 @@ fun moreSettingsGroups(
                 MoreSettingSwitch(
                     key = "audio-usb-exclusive",
                     label = "USB 独占",
-                    subtitle = when {
-                        isBluetoothOutput ->
-                            "蓝牙链路由编解码器决定 · 现在一律走系统通路"
-                        usbExclusive ->
-                            "直接写 USB 端点 · 绕开 AudioFlinger（需 Android 14+）；开不出来会提示原因"
-                        aaudioExclusive ->
-                            "普通 PCM 先试 AAudio 独占、不行再走 AudioTrack；DSD 单独走私有格式"
-                        else ->
-                            "普通 PCM 直接走 AudioTrack（系统混音）；DSD 单独走私有格式"
-                    },
+                    subtitle = "",
                     checked = usbExclusive,
                     onCheckedChange = { onToggleUsbExclusive(it) },
-                ),
-            )
-            add(
-                MoreSettingSwitch(
-                    key = "audio-usbdac-direct",
-                    label = "用 usbdac 库直连",
-                    subtitle = if (usbdacDirect) {
-                        "USB 独占由 usbdac 驱动 · 开不出来自动退回本机直连"
-                    } else {
-                        "关闭 · USB 独占走本机 libusb 实现"
-                    },
-                    checked = usbdacDirect,
-                    onCheckedChange = { onToggleUsbdacDirect(it) },
                 ),
             )
             add(
@@ -656,10 +644,11 @@ fun MoreSettingsScreen(
         }
     }
 
-    BackHandler(enabled = visible) {
-        // 有下拉开着 → 只收下拉；刚被手势误触关掉 → 吃掉这次返回；否则关页
-        if (!dropdown.handleBack()) onClose()
-    }
+    OverlayShell(
+        visible = visible,
+        title = "更多设置",
+        onBack = onClose,
+    )
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -677,18 +666,11 @@ fun MoreSettingsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         // ── 遮罩：只吞点击，**不关闭**（退出只走返回手势 / 顶栏返回箭头） ──
-        // `clickable` 必须保留：吃掉触摸、阻止点击穿透到下层页面。
-        val scrimInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -698,8 +680,6 @@ fun MoreSettingsScreen(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                // 面板必须自己吃掉点击：background 不参与命中测试，不吃就会穿透到整屏遮罩 → 一碰就返回
-                .clickableNoRipple { }
                 .systemBarsPadding(),
         ) {
             MoreSettingsHeader(onClose = onClose)
@@ -714,6 +694,7 @@ fun MoreSettingsScreen(
                     val expanded = group.title in expandedGroups
                     MoreSettingsGroupHeader(
                         title = group.title,
+                        itemCount = group.items.size,
                         expanded = expanded,
                         onToggle = {
                             expandedGroups = if (expanded) {
@@ -731,7 +712,7 @@ fun MoreSettingsScreen(
                     }
                 }
                 // 底部留白避开迷你播放条（本页声明在底栏之前，迷你条会浮在上方）
-                Spacer(modifier = Modifier.height(AppSpacing.sheetBottomInset))
+                Spacer(modifier = Modifier.height(AdaptiveLayout.sheetBottomInset()))
             }
         }
     }
@@ -825,6 +806,7 @@ private fun MoreSettingsInfoRow(
                     Box(
                         modifier = Modifier
                             .clickableNoRipple(onInfo)
+                            .semantics { contentDescription = "说明" }
                             .padding(AppSpacing.sp2),
                     ) {
                         InfoGlyph(
@@ -856,6 +838,7 @@ private fun MoreSettingsActionRow(
             .fillMaxWidth()
             .heightIn(min = MoreSettingRowHeight)
             .background(AppColors.whiteA05, RoundedCornerShape(AppRadius.card))
+            .a11yRowLabel(if (subtitle.isBlank()) label else "$label，$subtitle")
             .clickableNoRipple(onClick)
             .padding(AppSpacing.sp16),
         verticalAlignment = Alignment.CenterVertically,
@@ -928,12 +911,18 @@ private fun MoreSettingsHeader(onClose: () -> Unit) {
  *  卡片规格与菜单抽屉行 [com.annieplayer.annie_music.kt.widgets.MenuDrawer] 的 `MenuDrawerRow` 一致：
  *  `whiteA03` 底 + 圆角 12 + 内边距 16 + 标题 15sp/w600/白。 */
 @Composable
-private fun MoreSettingsGroupHeader(title: String, expanded: Boolean, onToggle: () -> Unit) {
+private fun MoreSettingsGroupHeader(
+    title: String,
+    itemCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = AppDuration.sheet, easing = AppEasing.easeInOutQuad),
         label = "moreSettingsChevron",
     )
+    ExpandAnnouncement(expanded, title)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -942,12 +931,16 @@ private fun MoreSettingsGroupHeader(title: String, expanded: Boolean, onToggle: 
             .clip(RoundedCornerShape(AppRadius.card))
             .background(AppColors.whiteA03)
             .clickableNoRipple(onToggle)
+            .semantics {
+                contentDescription = "$title，$itemCount 项"
+                stateDescription = if (expanded) ExpandedStateOn else ExpandedStateOff
+            }
             .padding(AppSpacing.sp16),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clearAndSetSemantics { },
             color = AppColors.white,
             fontSize = AppFontSize.size15,
             fontWeight = AppFontWeight.semiBold,
@@ -1019,6 +1012,7 @@ private fun MoreSettingsSwitchRow(
             .fillMaxWidth()
             .heightIn(min = MoreSettingRowHeight)
             .background(AppColors.whiteA05, RoundedCornerShape(AppRadius.card))
+            .switchRowSemantics(label = label, subtitle = subtitle, checked = checked)
             .clickableNoRipple { onCheckedChange(!checked) }
             .padding(AppSpacing.sp16),
         verticalAlignment = Alignment.CenterVertically,
@@ -1038,6 +1032,7 @@ private fun MoreSettingsSwitchRow(
                     Box(
                         modifier = Modifier
                             .clickableNoRipple(onInfo)
+                            .semantics { contentDescription = "说明" }
                             .padding(AppSpacing.sp2),
                     ) {
                         InfoGlyph(
@@ -1058,6 +1053,7 @@ private fun MoreSettingsSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = Modifier.clearAndSetSemantics { },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = AppColors.background,
                 checkedTrackColor = AppColors.white,

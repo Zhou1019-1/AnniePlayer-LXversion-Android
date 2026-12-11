@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -47,7 +46,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -55,6 +53,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +69,7 @@ import com.annieplayer.annie_music.kt.core.remote.LanRemoteSettings
 import com.annieplayer.annie_music.kt.core.remote.LanRemoteViewModel
 import com.annieplayer.annie_music.kt.core.state.PlayerViewModel
 import com.annieplayer.annie_music.kt.ui.theme.AppBorder
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -76,8 +78,13 @@ import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
+import com.annieplayer.annie_music.kt.widgets.OverlayShell
 import com.annieplayer.annie_music.kt.widgets.SheetBackButton
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.blockTouches
+import com.annieplayer.annie_music.kt.widgets.swallowTouches
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 
 private val RemoteFieldHeight = 46.dp
 private val RemoteCodeCellHeight = 56.dp
@@ -113,7 +120,7 @@ fun LanRemoteSheet(
         }
     }
 
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "遥控 PC 端安妮播放器", onBack = onClose)
 
     val lifecycleOwner = ctx as? LifecycleOwner
     DisposableEffect(lifecycleOwner, visible) {
@@ -154,12 +161,7 @@ fun LanRemoteSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -168,7 +170,6 @@ fun LanRemoteSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                .clickableNoRipple { }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding(),
@@ -275,7 +276,11 @@ private fun RemoteTabs(tab: Int, onSelect: (Int) -> Unit, modifier: Modifier = M
                     .fillMaxSize()
                     .clip(RoundedCornerShape(AppRadius.pill))
                     .background(if (selected) AppColors.white else Color.Transparent)
-                    .clickableNoRipple { if (!selected) onSelect(index) },
+                    .selectableSegment(
+                        label = label,
+                        isSelected = selected,
+                        onClick = { if (!selected) onSelect(index) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -445,6 +450,7 @@ private fun ConnectPane(
         Spacer(modifier = Modifier.height(AppSpacing.sp16))
         Box(
             modifier = Modifier
+                .a11yRowLabel(if (manual) "收起手动地址" else "手动指定地址")
                 .clickableNoRipple { manual = !manual }
                 .padding(vertical = AppSpacing.sp6),
         ) {
@@ -463,7 +469,7 @@ private fun ConnectPane(
                 enabled = ui.status != LanRemoteViewModel.Status.Connecting,
             )
         }
-        Spacer(modifier = Modifier.height(AppSpacing.sheetBottomInset))
+        Spacer(modifier = Modifier.height(AdaptiveLayout.sheetBottomInset()))
     }
 }
 
@@ -495,15 +501,19 @@ private fun RemoteField(
             ),
             cursorBrush = SolidColor(AppColors.white),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = placeholder },
             decorationBox = { inner ->
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { hideFromAccessibility() },
                             color = AppColors.white24,
                             fontSize = AppFontSize.size15,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     inner()
@@ -527,7 +537,8 @@ private fun RemoteCodeField(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickableNoRipple { runCatching { focus.requestFocus() } },
+                .clickableNoRipple { runCatching { focus.requestFocus() } }
+                .semantics { hideFromAccessibility() },
             horizontalArrangement = Arrangement.spacedBy(AppSpacing.sp10),
         ) {
             repeat(RemoteCodeLength) { index ->
@@ -560,13 +571,13 @@ private fun RemoteCodeField(
             onValueChange = onValueChange,
             enabled = enabled,
             singleLine = true,
-            textStyle = TextStyle(fontSize = AppFontSize.size13),
+            textStyle = TextStyle(color = Color.Transparent, fontSize = AppFontSize.size13),
             cursorBrush = SolidColor(Color.Transparent),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier
                 .matchParentSize()
                 .focusRequester(focus)
-                .alpha(0f),
+                .semantics { contentDescription = "配对码，共 4 位数字" },
         )
     }
 }
@@ -614,6 +625,7 @@ private fun RemoteTextAction(text: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(AppRadius.r8))
+            .a11yRowLabel(text)
             .clickableNoRipple(onClick)
             .padding(vertical = AppSpacing.sp6),
     ) {

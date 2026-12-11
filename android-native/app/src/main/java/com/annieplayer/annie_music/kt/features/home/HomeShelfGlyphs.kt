@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 
@@ -258,7 +260,13 @@ internal fun HomeShelfActionButton(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
-            ),
+            )
+            .semantics {
+                contentDescription = when (glyph) {
+                    HomeActionGlyph.CycleStyle -> "换一个风格"
+                    HomeActionGlyph.RefreshPicks -> "换一批推荐"
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(16.dp)) {

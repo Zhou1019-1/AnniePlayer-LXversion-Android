@@ -19,12 +19,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -42,6 +46,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.DetailChevronRight
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 
 internal val QobuzSectionPaddingH: Dp = 16.dp
@@ -56,6 +61,7 @@ internal val QobuzHeaderContentGap: Dp = 12.dp
 internal val QobuzCardTextGap: Dp = 8.dp
 internal val QobuzCardSubtitleGap: Dp = 2.dp
 internal val QobuzTagTileHeight: Dp = 56.dp
+internal val QobuzTagGridHeight: Dp = QobuzTagTileHeight * 2 + QobuzCardGap
 internal val QobuzEmptyHintTopGap: Dp = 120.dp
 internal val QobuzEmptyHintPaddingH: Dp = 32.dp
 
@@ -133,6 +139,8 @@ private fun QobuzDiscoverSectionBlock(
     onOpenTag: (QobuzDiscoverItem) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
+        val seeAll: (() -> Unit)? =
+            if (section.kind == QobuzDiscoverKind.TagRow) null else onSeeAll
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -142,7 +150,15 @@ private fun QobuzDiscoverSectionBlock(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clickableRipple(onSeeAll),
+                    .then(
+                        if (seeAll != null) {
+                            Modifier
+                                .a11yRowLabel("${section.title}，查看全部")
+                                .clickableRipple(seeAll)
+                        } else {
+                            Modifier
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -153,11 +169,13 @@ private fun QobuzDiscoverSectionBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.width(AppSpacing.sp4))
-                DetailChevronRight(
-                    modifier = Modifier.size(AppIconSize.icon16),
-                    tint = AppColors.whiteA50,
-                )
+                if (seeAll != null) {
+                    Spacer(modifier = Modifier.width(AppSpacing.sp4))
+                    DetailChevronRight(
+                        modifier = Modifier.size(AppIconSize.icon16),
+                        tint = AppColors.whiteA50,
+                    )
+                }
             }
         }
         if (section.baseline.isNotEmpty()) {
@@ -172,21 +190,44 @@ private fun QobuzDiscoverSectionBlock(
             )
         }
         Spacer(modifier = Modifier.height(QobuzHeaderContentGap))
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(
-                start = QobuzSectionPaddingH,
-                end = QobuzRowEndPadding,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(QobuzCardGap),
-        ) {
-            items(items = section.items, key = { it.key }, contentType = { section.kind }) { item ->
-                QobuzCard(
-                    item = item,
-                    kind = section.kind,
-                    onOpenTarget = onOpenTarget,
-                    onOpenTag = onOpenTag,
-                )
+        if (section.kind == QobuzDiscoverKind.TagRow) {
+            LazyHorizontalGrid(
+                rows = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(QobuzTagGridHeight),
+                contentPadding = PaddingValues(
+                    start = QobuzSectionPaddingH,
+                    end = QobuzRowEndPadding,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(QobuzCardGap),
+                verticalArrangement = Arrangement.spacedBy(QobuzCardGap),
+            ) {
+                gridItems(items = section.items, key = { it.key }) { item ->
+                    QobuzTagTile(
+                        item = item,
+                        modifier = Modifier.width(QobuzCardWidthDefault),
+                        onOpenTag = onOpenTag,
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = QobuzSectionPaddingH,
+                    end = QobuzRowEndPadding,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(QobuzCardGap),
+            ) {
+                items(items = section.items, key = { it.key }, contentType = { section.kind }) { item ->
+                    QobuzCard(
+                        item = item,
+                        kind = section.kind,
+                        onOpenTarget = onOpenTarget,
+                        onOpenTag = onOpenTag,
+                    )
+                }
             }
         }
     }
@@ -294,13 +335,14 @@ private fun QobuzTagTile(
     modifier: Modifier = Modifier,
     onOpenTag: ((QobuzDiscoverItem) -> Unit)? = null,
 ) {
-    val clickable = onOpenTag != null && item.slug.isNotEmpty()
+    val open = onOpenTag
     Box(
         modifier = modifier
             .height(QobuzTagTileHeight)
             .clip(RoundedCornerShape(QobuzCoverRadius))
             .background(qobuzTagColor(item))
-            .then(if (clickable) Modifier.clickable { onOpenTag?.invoke(item) } else Modifier)
+            .a11yRowLabel(item.title)
+            .then(if (open != null && item.slug.isNotEmpty()) Modifier.clickable { open.invoke(item) } else Modifier)
             .padding(horizontal = AppSpacing.sp12),
         contentAlignment = Alignment.CenterStart,
     ) {

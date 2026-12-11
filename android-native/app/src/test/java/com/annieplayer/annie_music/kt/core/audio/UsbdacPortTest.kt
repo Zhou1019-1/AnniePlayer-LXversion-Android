@@ -183,4 +183,30 @@ class UsbdacPortTest {
         assertEquals(1, fake.playCalls)
         assertEquals(1, fake.pauseCalls)
     }
+
+    @Test
+    fun a_paused_flush_keeps_the_bus_silent() {
+        val fake = FakePcmOutput()
+        val port = UsbdacPort(fake, counterRateHz = 48_000, path = SinkKind.usbUac)
+        port.flush(false)
+        assertEquals(0, fake.playCalls)
+        assertEquals(1, fake.pauseCalls)
+    }
+
+    @Test
+    fun a_playing_flush_resumes_the_bus() {
+        val fake = FakePcmOutput()
+        val port = UsbdacPort(fake, counterRateHz = 48_000, path = SinkKind.usbUac)
+        port.flush(true)
+        assertEquals(1, fake.playCalls)
+        assertEquals(0, fake.pauseCalls)
+    }
+
+    @Test
+    fun reset_does_not_start_the_bus() {
+        val fake = FakePcmOutput()
+        val port = UsbdacPort(fake, counterRateHz = 48_000, path = SinkKind.usbUac)
+        port.reset()
+        assertEquals(0, fake.playCalls)
+    }
 }

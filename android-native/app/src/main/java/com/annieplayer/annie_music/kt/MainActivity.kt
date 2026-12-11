@@ -2,9 +2,12 @@ package com.annieplayer.annie_music.kt
 
 import android.Manifest
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.DisplayMetrics
 import android.view.KeyEvent
+import kotlin.math.roundToInt
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -19,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.annieplayer.annie_music.kt.core.audio.AnnieAudioHolder
 import com.annieplayer.annie_music.kt.core.audio.BluetoothCodec
@@ -45,6 +49,8 @@ import com.annieplayer.annie_music.kt.data.source.LxPluginRegistry
 import com.annieplayer.annie_music.kt.features.search.SearchSettings
 import com.annieplayer.annie_music.kt.features.shell.AppShell
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTheme
+import com.annieplayer.annie_music.kt.ui.theme.DisplayScale
+import com.annieplayer.annie_music.kt.ui.theme.proportionalScaleFor
 import com.annieplayer.annie_music.kt.ui.widgets.ExclusiveVolumeBar
 import com.annieplayer.annie_music.kt.widgets.SplashScreen
 
@@ -63,6 +69,35 @@ import com.annieplayer.annie_music.kt.widgets.SplashScreen
  * PlayerOverlay / SongActionsSheet / 音质选择 / QueueSheet / 详情浮层 …）。
  */
 class MainActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        val metrics = newBase.resources.displayMetrics
+        val widthDp = (metrics.widthPixels / metrics.density).dp
+        val heightDp = (metrics.heightPixels / metrics.density).dp
+        val scale = proportionalScaleFor(widthDp, heightDp)
+        if (scale == 1f) {
+            DisplayScale.applied = 1f
+            super.attachBaseContext(newBase)
+            return
+        }
+        val configuration = Configuration(newBase.resources.configuration)
+        configuration.densityDpi = (configuration.densityDpi * scale).roundToInt()
+        DisplayScale.applied = scale
+        super.attachBaseContext(newBase.createConfigurationContext(configuration))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val real = DisplayMetrics()
+        windowManager.defaultDisplay.getRealMetrics(real)
+        val widthDp = (real.widthPixels / real.density).dp
+        val heightDp = (real.heightPixels / real.density).dp
+        val scale = proportionalScaleFor(widthDp, heightDp)
+        if (scale != DisplayScale.applied) {
+            DisplayScale.applied = scale
+            recreate()
+        }
+    }
 
     /** 通知权限请求（对齐 Flutter `_requestNotificationPermission`，Android 13+） */
     private val notificationPermissionLauncher =

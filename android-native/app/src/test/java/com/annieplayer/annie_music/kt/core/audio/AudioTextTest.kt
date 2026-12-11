@@ -553,7 +553,7 @@ class AudioTextTest {
             effectivePath = SinkKind.usbUac,
             dsdTransport = com.annieplayer.annie_music.kt.core.audio.dsd.DsdTransport.dop,
         )
-        assertEquals("USB · DoP · 1 Bit / 2822.4 kHz", outputPillText(dop))
+        assertEquals("USB 独占 · DoP · 1 Bit / 2822.4 kHz", outputPillText(dop))
         // 原样直出 = 金
         assertEquals(AudioTone.bitPerfect, dop.tone)
 
@@ -564,7 +564,7 @@ class AudioTextTest {
             effectivePath = SinkKind.usbUac,
             dsdTransport = com.annieplayer.annie_music.kt.core.audio.dsd.DsdTransport.native,
         )
-        assertEquals("USB · Native DSD · 1 Bit / 2822.4 kHz", outputPillText(native))
+        assertEquals("USB 独占 · Native DSD · 1 Bit / 2822.4 kHz", outputPillText(native))
         assertEquals(AudioTone.bitPerfect, native.tone)
     }
 
@@ -584,7 +584,7 @@ class AudioTextTest {
             didResample = true,
         )
         assertEquals(
-            "USB · DSD 转 PCM · 我方重采样 · 24 Bit / 176.4 kHz",
+            "USB 独占 · DSD 转 PCM · 我方重采样 · 24 Bit / 176.4 kHz",
             outputPillText(s),
         )
         assertEquals(AudioTone.ownSrc, s.tone)
@@ -607,7 +607,7 @@ class AudioTextTest {
             didResample = true,
         )
         assertEquals(
-            "调音 · USB · DSD 转 PCM · 我方重采样 · 24 Bit / 176.4 kHz",
+            "调音 · USB 独占 · DSD 转 PCM · 我方重采样 · 24 Bit / 176.4 kHz",
             outputPillText(s),
         )
     }

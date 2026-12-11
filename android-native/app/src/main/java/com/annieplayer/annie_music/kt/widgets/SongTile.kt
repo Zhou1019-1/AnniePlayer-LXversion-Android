@@ -29,6 +29,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +95,7 @@ fun SongTile(
     sourceLabel: String? = null,
     selectionMode: Boolean = false,
     downloadStatus: DownloadStatus? = null,
+    onLongSelect: (() -> Unit)? = null,
 ) {
     // 封面加载失败的歌曲 id（避免列表复用后误用失败态）
     var failedCoverId by remember { mutableStateOf<String?>(null) }
@@ -102,9 +106,12 @@ fun SongTile(
     val isDownloading = downloadStatus == DownloadStatus.downloading ||
         downloadStatus == DownloadStatus.pending
 
+    val selection = rememberSelectionRow(selectionMode, selected) { onToggleSelect?.invoke(song) }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .selectionEntryBounds(selection.entry)
             // 高亮底画在**整行**上（含行尾 ⋮ 区），与专辑详情「整行高亮」一致
             .clip(RoundedCornerShape(AppRadius.r8))
             .then(
@@ -118,21 +125,33 @@ fun SongTile(
     ) {
         // ── 卡片主体（点击播放 / 长按多选） ──
         SongTileCard(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .semantics {
+                    contentDescription = songRowA11yLabel(
+                        title = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        extra = songTileMetaText(song, sourceLabel),
+                        playing = isActive,
+                        selecting = selectionMode,
+                        selected = selected,
+                    )
+                },
             song = song,
             selected = selected,
             isActive = isActive,
             coverFailed = failedCoverId == song.id,
             onCoverError = { failedCoverId = song.id },
             sourceLabel = sourceLabel,
-            onTap = { if (selectionMode) onToggleSelect?.invoke(song) else onPlay(song) },
-            onLongPress = if (onToggleSelect == null || selected) {
+            onTap = { if (selectionMode) selection.tap() else onPlay(song) },
+            onLongPress = if (onToggleSelect == null || selectionMode) {
                 null
             } else {
                 {
                     // 长按进入多选前先触发触感（对齐 Flutter `HapticFeedback.mediumImpact()`）
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleSelect.invoke(song)
+                    onLongSelect?.invoke() ?: onToggleSelect.invoke(song)
                 }
             },
         )
@@ -141,7 +160,7 @@ fun SongTile(
         val toggle = onToggleSelect
         if (selectionMode && toggle != null) {
             Box(modifier = Modifier.padding(horizontal = AppSpacing.sp10)) {
-                SelectCheckBox(checked = selected, onToggle = { toggle(song) })
+                SelectCheckBox(label = song.title, checked = selected, onToggle = { toggle(song) })
             }
         } else {
             SongRowActions(
@@ -212,7 +231,7 @@ private fun SongTileCard(
         Spacer(modifier = Modifier.width(AppSpacing.sp14))
 
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clearAndSetSemantics { },
             verticalArrangement = Arrangement.spacedBy(AppSpacing.sp2),
             horizontalAlignment = Alignment.Start,
         ) {
@@ -251,6 +270,12 @@ private fun SongTileCard(
  *
  * 颜色与第二行（`歌手 · 专辑`）一致（`textTertiary`），音质标只用 `SemiBold` 区分权重。
  */
+private fun songTileMetaText(song: Song, sourceLabel: String?): String = buildList {
+    if (song.duration > 0) add(formatDuration(song.duration))
+    addAll(qualityLabels(song))
+    if (!sourceLabel.isNullOrEmpty()) add(sourceLabel)
+}.joinToString("，")
+
 @Composable
 private fun SongTileMetaLine(song: Song, sourceLabel: String?) {
     val parts = remember(song.duration, song.qualities, song.platform, sourceLabel) {

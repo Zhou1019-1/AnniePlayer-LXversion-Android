@@ -28,19 +28,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.scrollBy
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.data.model.LoopMode
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
@@ -48,7 +62,10 @@ import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.PauseIcon
 import com.annieplayer.annie_music.kt.widgets.PlayIcon
+import com.annieplayer.annie_music.kt.widgets.ProgressBarLabel
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.playPauseSemantics
+import com.annieplayer.annie_music.kt.widgets.spokenProgress
 import kotlin.math.roundToInt
 
 /** 进度条触控高度（Flutter：26）；端点小圆点直径直接取轨道高度，不另立常量 */
@@ -62,10 +79,10 @@ private val PlayerVolumeTrackHeight = 5.dp
 private val PlayerVolumeIconSize = 14.dp
 
 /** 控制栏左右图标（循环 / 切歌 / 队列） */
-private val PlayerControlIconSize = 30.dp
+internal val PlayerControlIconSize = 30.dp
 
 /** 播放 / 暂停图标：去掉白色圆盘后靠尺寸撑视觉重量，比左右图标再大一号 */
-private val PlayerPlayIconSize = 46.dp
+internal val PlayerPlayIconSize = 46.dp
 
 /** 待下载条抓数徽标直径（Flutter `Container(width: 22, height: 22)`） */
 private val PlayerPendingBadgeSize = 22.dp
@@ -76,6 +93,12 @@ private fun playerFormatTime(seconds: Double): String {
     val minutes = (safe / 60).toInt()
     val secs = (safe % 60).toInt()
     return "$minutes:${secs.toString().padStart(2, '0')}"
+}
+
+internal fun loopModeA11yLabel(mode: LoopMode): String = when (mode) {
+    LoopMode.sequential -> com.annieplayer.annie_music.kt.widgets.loopModeA11yLabel("顺序播放", "单曲循环")
+    LoopMode.single -> com.annieplayer.annie_music.kt.widgets.loopModeA11yLabel("单曲循环", "随机播放")
+    LoopMode.shuffle -> com.annieplayer.annie_music.kt.widgets.loopModeA11yLabel("随机播放", "顺序播放")
 }
 
 /**
@@ -103,6 +126,12 @@ fun PlayerProgressBar(
     val progress = (if (isDragging) seekRatio else if (duration > 0) position / duration else 0.0)
         .coerceIn(0.0, 1.0)
     val displayTime = if (isDragging) seekRatio * duration else position
+    val durationSec = duration.coerceAtLeast(0.0)
+    val currentSec = displayTime.coerceIn(0.0, durationSec)
+    val seekable = durationSec > 0.0
+    val seekTo: (Double) -> Unit = { seconds ->
+        if (seekable) onSeekEnd((seconds / durationSec).coerceIn(0.0, 1.0))
+    }
     val density = LocalDensity.current
     // 端点圆点半径 = 轨道半高（「和进度条一样粗」）
     val endDotRadiusPx = with(density) { PlayerProgressTrackHeight.toPx() / 2f }
@@ -115,28 +144,65 @@ fun PlayerProgressBar(
                         .fillMaxWidth()
                         .height(PlayerProgressTouchHeight)
                         .pointerInput(widthPx) {
-                            // 同时支持「点击任意位置直接 seek」与「按住拖动实时跟随」。
-                            // 之前用 detectHorizontalDragGestures 只能拖动、点按无反应，
-                            // 且需要先越过 touch slop 才生效；这里自己处理指针事件。
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 var ratio = (down.position.x / widthPx).coerceIn(0f, 1f)
                                 down.consume()
                                 onDragging(ratio.toDouble())
-
+                                var following = false
                                 while (true) {
                                     val change = awaitPointerEvent().changes
                                         .firstOrNull { it.id == down.id } ?: break
                                     if (!change.pressed) break
-                                    val r = (change.position.x / widthPx).coerceIn(0f, 1f)
-                                    if (r != ratio) {
-                                        ratio = r
-                                        onDragging(ratio.toDouble())
+                                    if (!following &&
+                                        kotlin.math.abs(change.position.x - down.position.x) >
+                                        viewConfiguration.touchSlop
+                                    ) {
+                                        following = true
                                     }
-                                    change.consume()
+                                    if (following) {
+                                        val r = (change.position.x / widthPx).coerceIn(0f, 1f)
+                                        if (r != ratio) {
+                                            ratio = r
+                                            onDragging(ratio.toDouble())
+                                        }
+                                        change.consume()
+                                    }
                                 }
-                                // 抬手 / 取消都提交一次 seek
                                 onSeekEnd(ratio.toDouble())
+                            }
+                        }
+                        .semantics {
+                            contentDescription = ProgressBarLabel
+                            if (seekable) {
+                                progressBarRangeInfo = ProgressBarRangeInfo(
+                                    current = currentSec.toFloat(),
+                                    range = 0f..durationSec.toFloat(),
+                                )
+                                if (!isPlaying || isDragging) {
+                                    stateDescription = spokenProgress(
+                                        currentSec.toInt(),
+                                        durationSec.toInt(),
+                                    )
+                                }
+                                setProgress { target ->
+                                    seekTo(target.toDouble())
+                                    true
+                                }
+                                scrollBy { _, y ->
+                                    seekTo(currentSec + if (y < 0f) -15.0 else 15.0)
+                                    true
+                                }
+                                customActions = listOf(
+                                    CustomAccessibilityAction("快进 15 秒") {
+                                        seekTo(currentSec + 15.0)
+                                        true
+                                    },
+                                    CustomAccessibilityAction("后退 15 秒") {
+                                        seekTo(currentSec - 15.0)
+                                        true
+                                    },
+                                )
                             }
                         },
                     contentAlignment = Alignment.CenterStart,
@@ -184,6 +250,7 @@ fun PlayerProgressBar(
             ) {
                 Text(
                     text = playerFormatTime(displayTime),
+                    modifier = Modifier.clearAndSetSemantics { },
                     style = TextStyle(
                         color = AppColors.white70,
                         fontSize = AppFontSize.sm,
@@ -193,6 +260,7 @@ fun PlayerProgressBar(
                 )
                 Text(
                     text = playerFormatTime(duration),
+                    modifier = Modifier.clearAndSetSemantics { },
                     style = TextStyle(
                         color = AppColors.white70,
                         fontSize = AppFontSize.sm,
@@ -278,7 +346,9 @@ fun PlayerControlsBar(
     ) {
         // 循环模式：顺序 -> repeat，单曲 -> repeat + 「1」，随机 -> shuffle（对齐 Flutter 三态三图标）
         Box(
-            modifier = Modifier.clickableNoRipple { onLoopMode() },
+            modifier = Modifier
+                .clickableNoRipple { onLoopMode() }
+                .semantics { contentDescription = loopModeA11yLabel(loopMode) },
         ) {
             if (loopMode == LoopMode.shuffle) {
                 PlayerShuffleGlyph(
@@ -293,7 +363,9 @@ fun PlayerControlsBar(
                 if (loopMode == LoopMode.single) {
                     Text(
                         text = "1",
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clearAndSetSemantics { },
                         color = AppColors.white70,
                         fontSize = AppFontSize.size9,
                         fontWeight = AppFontWeight.extraBold,
@@ -303,7 +375,11 @@ fun PlayerControlsBar(
         }
 
         // 上一首
-        Box(modifier = Modifier.clickableNoRipple { onPrevious() }) {
+        Box(
+            modifier = Modifier
+                .clickableNoRipple { onPrevious() }
+                .semantics { contentDescription = "上一首" },
+        ) {
             PlayerSkipGlyph(
                 forward = false,
                 modifier = Modifier.size(PlayerControlIconSize),
@@ -312,7 +388,11 @@ fun PlayerControlsBar(
         }
 
         // 播放 / 暂停：与上一首/下一首同一款式（纯自绘字形、white70），尺寸放大一档
-        Box(modifier = Modifier.clickableNoRipple { onTogglePlay() }) {
+        Box(
+            modifier = Modifier
+                .clickableNoRipple { onTogglePlay() }
+                .playPauseSemantics(),
+        ) {
             if (isPlaying) {
                 PauseIcon(
                     modifier = Modifier.size(PlayerPlayIconSize),
@@ -327,7 +407,11 @@ fun PlayerControlsBar(
         }
 
         // 下一首
-        Box(modifier = Modifier.clickableNoRipple { onNext() }) {
+        Box(
+            modifier = Modifier
+                .clickableNoRipple { onNext() }
+                .semantics { contentDescription = "下一首" },
+        ) {
             PlayerSkipGlyph(
                 forward = true,
                 modifier = Modifier.size(PlayerControlIconSize),
@@ -336,7 +420,11 @@ fun PlayerControlsBar(
         }
 
         // 播放队列
-        Box(modifier = Modifier.clickableNoRipple { onQueue() }) {
+        Box(
+            modifier = Modifier
+                .clickableNoRipple { onQueue() }
+                .semantics { contentDescription = "播放队列" },
+        ) {
             PlayerQueueGlyph(
                 modifier = Modifier.size(PlayerControlIconSize),
                 tint = AppColors.white70,
@@ -395,7 +483,10 @@ fun PlayerPendingDownloadBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier.weight(1f).clickableNoRipple { onView() },
+            modifier = Modifier
+                .weight(1f)
+                .a11yRowLabel("待下载歌曲，查看")
+                .clickableNoRipple { onView() },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -420,7 +511,10 @@ fun PlayerPendingDownloadBar(
             )
         }
         Box(
-            modifier = Modifier.clickableNoRipple { onClear() }.padding(AppSpacing.sp4),
+            modifier = Modifier
+                .a11yRowLabel("清空")
+                .clickableNoRipple { onClear() }
+                .padding(AppSpacing.sp4),
         ) {
             Text(
                 text = "清空",
@@ -432,6 +526,7 @@ fun PlayerPendingDownloadBar(
             modifier = Modifier
                 .clip(RoundedCornerShape(AppRadius.r10))
                 .background(AppColors.primary)
+                .a11yRowLabel(if (batchDownloading) "下载中" else "下载全部")
                 .clickableNoRipple { onBatch() }
                 .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp8),
             contentAlignment = Alignment.Center,
@@ -448,7 +543,7 @@ fun PlayerPendingDownloadBar(
 
 /** 循环模式图标：圆角回环 + 双向箭头（对齐 Flutter `Icons.repeat`） */
 @Composable
-private fun PlayerRepeatGlyph(modifier: Modifier = Modifier, tint: Color) {
+internal fun PlayerRepeatGlyph(modifier: Modifier = Modifier, tint: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -479,7 +574,7 @@ private fun PlayerRepeatGlyph(modifier: Modifier = Modifier, tint: Color) {
 
 /** 随机播放图标：交叉双向箭头（对齐 Flutter `Icons.shuffle`） */
 @Composable
-private fun PlayerShuffleGlyph(modifier: Modifier = Modifier, tint: Color) {
+internal fun PlayerShuffleGlyph(modifier: Modifier = Modifier, tint: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -507,7 +602,7 @@ private fun PlayerShuffleGlyph(modifier: Modifier = Modifier, tint: Color) {
 
 /** 上一首 / 下一首图标（对齐 Flutter `Icons.skip_previous` / `Icons.skip_next`） */
 @Composable
-private fun PlayerSkipGlyph(forward: Boolean, modifier: Modifier = Modifier, tint: Color) {
+internal fun PlayerSkipGlyph(forward: Boolean, modifier: Modifier = Modifier, tint: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -536,7 +631,7 @@ private fun PlayerSkipGlyph(forward: Boolean, modifier: Modifier = Modifier, tin
 
 /** 队列图标：三条圆角横线（对齐 Flutter `Icons.list`） */
 @Composable
-private fun PlayerQueueGlyph(modifier: Modifier = Modifier, tint: Color) {
+internal fun PlayerQueueGlyph(modifier: Modifier = Modifier, tint: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -551,6 +646,41 @@ private fun PlayerQueueGlyph(modifier: Modifier = Modifier, tint: Color) {
                 cap = StrokeCap.Round,
             )
         }
+    }
+}
+
+@Composable
+internal fun PlayerLockGlyph(open: Float, modifier: Modifier = Modifier, tint: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.10f
+        rotate(degrees = -34f * open, pivot = Offset(w * 0.29f, h * 0.58f)) {
+            val shackle = Path().apply {
+                moveTo(w * 0.29f, h * 0.58f)
+                lineTo(w * 0.29f, h * 0.35f)
+                arcTo(
+                    rect = Rect(w * 0.29f, h * 0.14f, w * 0.71f, h * 0.56f),
+                    startAngleDegrees = 180f,
+                    sweepAngleDegrees = 180f,
+                    forceMoveTo = false,
+                )
+                lineTo(w * 0.71f, h * 0.58f)
+            }
+            drawPath(
+                path = shackle,
+                color = tint,
+                style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.20f, h * 0.50f),
+            size = Size(w * 0.60f, h * 0.40f),
+            cornerRadius = CornerRadius(w * 0.13f, w * 0.13f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(color = tint, radius = w * 0.045f, center = Offset(w * 0.50f, h * 0.70f))
     }
 }
 

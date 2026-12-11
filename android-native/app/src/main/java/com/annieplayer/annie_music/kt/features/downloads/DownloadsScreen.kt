@@ -40,6 +40,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +63,7 @@ import com.annieplayer.annie_music.kt.widgets.DownloadIconPlaceholder
 import com.annieplayer.annie_music.kt.widgets.MusicNoteGlyph
 import com.annieplayer.annie_music.kt.widgets.PauseIcon
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 import kotlin.math.roundToInt
 
 /**
@@ -149,7 +152,7 @@ private fun DownloadsHeader(onBack: () -> Unit) {
         ) {
             Icon(
                 imageVector = Icons.Default.KeyboardArrowLeft,
-                contentDescription = null,
+                contentDescription = "返回",
                 tint = AppColors.white70,
                 modifier = Modifier.size(AppIconSize.icon22),
             )
@@ -201,7 +204,7 @@ private fun DownloadsTabButton(
                 color = if (active) AppColors.primaryA15 else Color.Transparent,
                 shape = RoundedCornerShape(AppRadius.r8),
             )
-            .clickableNoRipple(onTap)
+            .selectableSegment(label = label, isSelected = active, onClick = onTap)
             .padding(vertical = AppSpacing.sp8),
         contentAlignment = Alignment.Center,
     ) {
@@ -333,22 +336,22 @@ private fun DownloadsTaskRow(
         Spacer(modifier = Modifier.width(AppSpacing.sp8))
         DownloadsStatusIndicator(status = task.status)
         if (isPaused) {
-            DownloadsIconAction(onTap = onRemove) {
+            DownloadsIconAction(onTap = onRemove, label = "移除任务") {
                 DownloadsCloseIcon(tint = AppColors.danger)
             }
         }
         if (isActive) {
             Row {
-                DownloadsIconAction(onTap = onPause) {
+                DownloadsIconAction(onTap = onPause, label = "暂停下载") {
                     PauseIcon(modifier = Modifier.size(AppIconSize.icon16), tint = AppColors.warning)
                 }
-                DownloadsIconAction(onTap = onCancel) {
+                DownloadsIconAction(onTap = onCancel, label = "取消下载") {
                     DownloadsCloseIcon(tint = AppColors.danger)
                 }
             }
         }
         if (task.status == DownloadStatus.error) {
-            DownloadsIconAction(onTap = onRemove) {
+            DownloadsIconAction(onTap = onRemove, label = "移除任务") {
                 DownloadsCloseIcon(tint = AppColors.glyphDim)
             }
         }
@@ -420,10 +423,15 @@ private fun DownloadsCloseIcon(tint: Color) {
 
 /** 操作按钮（4dp 热区，无涟漪） */
 @Composable
-private fun DownloadsIconAction(onTap: () -> Unit, content: @Composable () -> Unit) {
+private fun DownloadsIconAction(
+    onTap: () -> Unit,
+    label: String,
+    content: @Composable () -> Unit,
+) {
     Box(
         modifier = Modifier
             .clickableNoRipple(onTap)
+            .semantics { contentDescription = label }
             .padding(AppSpacing.sp4),
         contentAlignment = Alignment.Center,
     ) {

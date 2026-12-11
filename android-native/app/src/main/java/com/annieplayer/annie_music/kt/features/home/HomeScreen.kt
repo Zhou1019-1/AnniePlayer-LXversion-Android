@@ -31,8 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.annieplayer.annie_music.kt.core.state.AppleGenreDetailRoute
 import com.annieplayer.annie_music.kt.core.state.AppleRankRoomRoute
 import com.annieplayer.annie_music.kt.core.state.HomeSection
 import com.annieplayer.annie_music.kt.core.state.HomeShelfAllData
@@ -73,8 +76,10 @@ import com.annieplayer.annie_music.kt.widgets.AppTopBar
 import com.annieplayer.annie_music.kt.widgets.AppleCountryButton
 import com.annieplayer.annie_music.kt.widgets.ModeDropdownMode
 import com.annieplayer.annie_music.kt.widgets.MultiSelectHeaderActions
+import com.annieplayer.annie_music.kt.widgets.SelectionModeAnnouncement
 import com.annieplayer.annie_music.kt.widgets.SearchBarMagnifierGlyph
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.SelectableSegment
 import kotlinx.coroutines.launch
 
 // ================================================================================================
@@ -134,6 +139,7 @@ fun HomeScreen(
     rankFeed: RankState,
     newTab: NewTabState,
     appleRank: AppleRankState,
+    appleGenre: AppleGenreState,
     qobuzDiscover: QobuzDiscoverState,
     dl: DownloadOrchestrator,
     uiViewModel: UiViewModel,
@@ -157,11 +163,18 @@ fun HomeScreen(
         homeFeed.load(st.searchPlatform)
     }
     LaunchedEffect(st.searchPlatform, st.appleCountry, uiState.homeSection) {
-        if (uiState.homeSection != HomeSection.Rank) return@LaunchedEffect
-        if (st.searchPlatform == MusicPlatform.apple) {
-            appleRank.load(st.searchPlatform, st.appleCountry)
-        } else {
-            rankFeed.load(st.searchPlatform)
+        when (uiState.homeSection) {
+            HomeSection.Rank -> if (st.searchPlatform == MusicPlatform.apple) {
+                appleRank.load(st.searchPlatform, st.appleCountry)
+            } else {
+                rankFeed.load(st.searchPlatform)
+            }
+
+            HomeSection.Genres -> if (st.searchPlatform == MusicPlatform.apple) {
+                appleGenre.load(st.searchPlatform, st.appleCountry)
+            }
+
+            HomeSection.Recommend -> Unit
         }
     }
     LaunchedEffect(st.searchPlatform, st.appleCountry) {
@@ -175,6 +188,7 @@ fun HomeScreen(
     }
 
     Box(modifier = modifier) {
+        SelectionModeAnnouncement(selection.selecting)
         Box(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 HomeTopBar(
@@ -220,6 +234,13 @@ fun HomeScreen(
 
                                             isApple && uiState.homeSection == HomeSection.Rank ->
                                                 appleRank.load(
+                                                    st.searchPlatform,
+                                                    st.appleCountry,
+                                                    force = true,
+                                                )
+
+                                            isApple && uiState.homeSection == HomeSection.Genres ->
+                                                appleGenre.load(
                                                     st.searchPlatform,
                                                     st.appleCountry,
                                                     force = true,
@@ -304,7 +325,20 @@ fun HomeScreen(
                                         },
                                         modifier = Modifier.fillMaxSize(),
                                     )
-                                } else if (isApple) {
+                                } else if (isApple && uiState.homeSection == HomeSection.Genres) {
+                                    AppleGenreFeed(
+                                        state = appleGenre,
+                                        onOpenGenre = { card ->
+                                            uiViewModel.pushRoute(
+                                                AppleGenreDetailRoute(
+                                                    curatorId = card.id,
+                                                    title = card.title,
+                                                ),
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else if (isApple && uiState.homeSection == HomeSection.Rank) {
                                     AppleRankFeed(
                                         state = appleRank,
                                         currentSongId = currentSong?.id,
@@ -535,11 +569,19 @@ private fun HomeSectionRow(
                 onClick = { onSelect(HomeSection.Rank) },
             )
         }
+        if (appleOnly) {
+            HomeSectionPill(
+                label = "流派",
+                selected = section == HomeSection.Genres,
+                onClick = { onSelect(HomeSection.Genres) },
+            )
+        }
         Spacer(modifier = Modifier.weight(1f))
         Box(
             modifier = Modifier
                 .size(AppSize.detailDownloadBarHeight)
-                .clickableRipple(onOpenSearch),
+                .clickableRipple(onOpenSearch)
+                .semantics { contentDescription = "搜索" },
             contentAlignment = Alignment.Center,
         ) {
             SearchBarMagnifierGlyph(modifier = Modifier.size(17.dp))
@@ -560,21 +602,12 @@ private fun HomeSectionRow(
 
 @Composable
 private fun HomeSectionPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(AppRadius.pill))
-            .background(if (selected) AppColors.white12 else AppColors.whiteA03)
-            .clickableRipple(onClick)
-            .padding(horizontal = AppSpacing.sp14, vertical = AppSpacing.sp8),
-    ) {
-        Text(
-            text = label,
-            color = if (selected) AppColors.textPrimary else AppColors.textSecondary,
-            fontSize = AppFontSize.size15,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-        )
-    }
+    SelectableSegment(
+        label = label,
+        isSelected = selected,
+        onClick = onClick,
+        withRipple = true,
+    )
 }
 
 /**

@@ -1,15 +1,20 @@
 package com.annieplayer.annie_music.kt.features.shell
 
 import android.content.Intent
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -20,6 +25,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -37,10 +45,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.annieplayer.annie_music.kt.core.audio.MediaPlayerBackend
@@ -54,8 +67,10 @@ import com.annieplayer.annie_music.kt.core.platform.isManageStorageGranted
 import com.annieplayer.annie_music.kt.core.platform.openBatteryOptimizationSettings
 import com.annieplayer.annie_music.kt.core.platform.requestIgnoreBatteryOptimizations
 import com.annieplayer.annie_music.kt.core.platform.requestManageStorage
+import com.annieplayer.annie_music.kt.core.routing.BarPolicy
 import com.annieplayer.annie_music.kt.core.routing.BackTarget
 import com.annieplayer.annie_music.kt.core.routing.PageCloseRelay
+import com.annieplayer.annie_music.kt.core.routing.barPolicyOf
 import com.annieplayer.annie_music.kt.core.routing.handleBack
 import com.annieplayer.annie_music.kt.core.state.AppShellViewModel
 import com.annieplayer.annie_music.kt.core.state.UpdateState
@@ -100,6 +115,7 @@ import com.annieplayer.annie_music.kt.features.library.LocalTrackEditScreen
 import com.annieplayer.annie_music.kt.core.state.ColorViewModel
 import com.annieplayer.annie_music.kt.core.state.DownloadViewModel
 import com.annieplayer.annie_music.kt.core.state.KkboxViewModel
+import com.annieplayer.annie_music.kt.core.state.LandscapeLockSettings
 import com.annieplayer.annie_music.kt.core.state.MoreSettings
 import com.annieplayer.annie_music.kt.core.state.MultiSelectOrigin
 import com.annieplayer.annie_music.kt.core.state.MultiSelectSheetState
@@ -140,6 +156,9 @@ import com.annieplayer.annie_music.kt.core.state.QobuzTagRoute
 import com.annieplayer.annie_music.kt.core.state.KugouStyleRoute
 import com.annieplayer.annie_music.kt.core.state.RankDetailRoute
 import com.annieplayer.annie_music.kt.core.state.toRoute
+import com.annieplayer.annie_music.kt.features.home.AppleGenreDetailScreen
+import com.annieplayer.annie_music.kt.features.home.AppleGenreDetailState
+import com.annieplayer.annie_music.kt.features.home.AppleGenreState
 import com.annieplayer.annie_music.kt.features.home.AppleRankState
 import com.annieplayer.annie_music.kt.features.home.HomeFeedState
 import com.annieplayer.annie_music.kt.features.home.HomeScreen
@@ -157,7 +176,10 @@ import com.annieplayer.annie_music.kt.features.search.SearchScreenState
 import com.annieplayer.annie_music.kt.features.details.DetailNavigator
 import com.annieplayer.annie_music.kt.ui.theme.Annie
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.ColorPalette
 import com.annieplayer.annie_music.kt.ui.theme.LocalAmbientCoverUrl
@@ -174,10 +196,21 @@ import com.annieplayer.annie_music.kt.widgets.LxImportUrlDialog
 import com.annieplayer.annie_music.kt.widgets.LxPluginManagerSheet
 import com.annieplayer.annie_music.kt.widgets.LocalDetailQualityPickerHost
 import com.annieplayer.annie_music.kt.widgets.LocalSongLike
+import com.annieplayer.annie_music.kt.widgets.LocalSelectionBottomEdge
+import com.annieplayer.annie_music.kt.widgets.LocalSelectionDragRegistry
+import com.annieplayer.annie_music.kt.widgets.SelectionBottomEdge
+import com.annieplayer.annie_music.kt.widgets.SelectionDragRegistry
+import com.annieplayer.annie_music.kt.widgets.selectionDragHost
 import com.annieplayer.annie_music.kt.widgets.SongLikeBridge
 import com.annieplayer.annie_music.kt.widgets.MenuDrawer
 import com.annieplayer.annie_music.kt.widgets.MenuDrawerCacheSize
 import com.annieplayer.annie_music.kt.widgets.PlayerOverlay
+import com.annieplayer.annie_music.kt.widgets.PlayerHeroCloseMs
+import com.annieplayer.annie_music.kt.widgets.PlayerHeroFlightHost
+import com.annieplayer.annie_music.kt.widgets.PlayerHeroOpenMs
+import com.annieplayer.annie_music.kt.widgets.PlayerHeroSlot
+import com.annieplayer.annie_music.kt.widgets.playerHeroBarAlpha
+import com.annieplayer.annie_music.kt.widgets.playerHeroSettle
 import com.annieplayer.annie_music.kt.widgets.PlaylistDetailSheet
 import com.annieplayer.annie_music.kt.widgets.AppleServiceSheet
 import com.annieplayer.annie_music.kt.widgets.QobuzTokenSheet
@@ -189,7 +222,7 @@ import com.annieplayer.annie_music.kt.features.tools.remote.LanRemoteSheet
 import com.annieplayer.annie_music.kt.core.audio.AudioRoute
 import com.annieplayer.annie_music.kt.core.audio.AudioDirectProbe
 import com.annieplayer.annie_music.kt.core.audio.SinkKind
-import com.annieplayer.annie_music.kt.core.audio.UsbAudioDirect
+import com.annieplayer.annie_music.kt.core.audio.DsdOutputMode
 import com.annieplayer.annie_music.kt.core.audio.DowngradeNotice
 import com.annieplayer.annie_music.kt.core.audio.DSD_DEFAULT_PCM_RATE
 import com.annieplayer.annie_music.kt.core.audio.DsdLevel
@@ -218,7 +251,11 @@ import com.annieplayer.annie_music.kt.widgets.MultiSelectSheet
 import com.annieplayer.annie_music.kt.widgets.PlaylistPickerSheet
 import com.annieplayer.annie_music.kt.widgets.SongActionsSheet
 import com.annieplayer.annie_music.kt.widgets.SourcePickerSheet
-import com.annieplayer.annie_music.kt.widgets.blockTouches
+import com.annieplayer.annie_music.kt.widgets.A11yTopLayer
+import com.annieplayer.annie_music.kt.widgets.hideWhenPageSheetOpen
+import com.annieplayer.annie_music.kt.widgets.PageLayer
+import com.annieplayer.annie_music.kt.widgets.ProvideOverlayTopLayer
+import com.annieplayer.annie_music.kt.widgets.requestDismissAllDropdowns
 import com.annieplayer.annie_music.kt.core.compose.activityViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -236,8 +273,8 @@ import java.io.File
  * 3) 在内容列的位置渲染 `features/home/HomeScreen.kt`（主页 + 它的搜索形态；
  *    搜索状态机见 `SearchScreenState`）。
  *
- * 覆盖层渲染顺序严格对齐 `core/routing/OverlayStack.kt` 的 `Overlay.RENDER_ORDER`
- * （同层靠后者后绘制 → 在上层）：
+ * 覆盖层渲染顺序严格对齐 `core/routing/OverlayStack.kt` 的 `RENDER_ORDER`
+ * （同层靠后者后绘制 → 在上层；它本身就是返回优先级 `BACK_PRIORITY` 的逆序）：
  * Column → GlobalOverlays → MenuDrawer → **底栏槽位** → PlayerOverlay →
  * SongActionsSheet（内部含 ArtistPickerSheet）→ QualityPicker(下载) →
  * QualityPicker(批量) → QueueSheet → SourcePickerSheet → 下载中 toast。
@@ -331,7 +368,6 @@ val writeQobuzDownloadTranslation by MoreSettings.writeQobuzDownloadTranslation.
 val writeEnhancedLyrics by MoreSettings.writeEnhancedLyrics.collectAsState()
 val saveLrcFile by MoreSettings.saveLrcFile.collectAsState()
 val usbExclusiveState by MoreSettings.usbExclusiveFlow.collectAsState()
-val usbdacDirectState by MoreSettings.usbdacDirectFlow.collectAsState()
 val aaudioExclusiveState by MoreSettings.aaudioExclusiveFlow.collectAsState()
 val outputToggles by MoreSettings.outputToggles.collectAsState()
 // 引擎要在 `tuningOn` 之前读：`tuningEnabled` 需要它（选了「无」= 一票否决）
@@ -491,6 +527,8 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
     val rankFeedSt = remember(scope) { RankState() }
     val newTabSt = remember(scope) { NewTabState() }
     val appleRankSt = remember(scope) { AppleRankState() }
+    val appleGenreSt = remember(scope) { AppleGenreState() }
+    val appleGenreDetailSt = remember(scope) { AppleGenreDetailState() }
     val qobuzDiscoverSt = remember(scope) { QobuzDiscoverState() }
     val newTabRoomSt = remember(scope) { NewTabRoomState() }
 
@@ -501,7 +539,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
     // **不等于授权** —— 不走一遍 `requestPermission`，`openDevice` 永远返回 null，
     // 表现就是"插了 DAC 但应用说检测不到"。启动时补一次，插拔后由 ON_RESUME 再补。
     LaunchedEffect(Unit) {
-        com.annieplayer.annie_music.kt.core.audio.UsbAudioDirect.ensurePermissions(ctx)
+        usbdacEnsurePermissions(ctx)
     }
     var storageGranted by remember { mutableStateOf<Boolean?>(null) }
     var backgroundState by remember { mutableStateOf<BackgroundState?>(null) }
@@ -514,7 +552,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 backgroundState = readBackgroundState(ctx)
                 storageGranted = isManageStorageGranted(ctx)
                 // 插上 DAC 后回到前台补一次授权（已有权限时是空操作，不会重复弹窗）
-                com.annieplayer.annie_music.kt.core.audio.UsbAudioDirect.ensurePermissions(ctx)
+                usbdacEnsurePermissions(ctx)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -661,7 +699,6 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
     // 任意浮层 / 抽屉 / sheet 打开 → 收起搜索框的文本选择与键盘
         val anyOverlayVisible = uiState.drawerVisible ||
         uiState.songActionsVisible ||
-        uiState.artistPickerVisible ||
         uiState.playerOverlayVisible ||
         uiState.queueVisible ||
         uiState.pickerVisible ||
@@ -690,7 +727,10 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
         }
     }
     LaunchedEffect(anyOverlayVisible) {
-        if (anyOverlayVisible) focusManager.clearFocus()
+        if (anyOverlayVisible) {
+            focusManager.clearFocus()
+            requestDismissAllDropdowns()
+        }
     }
 
     val currentSong = playerState.currentSong
@@ -703,15 +743,86 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
     // 底栏底部内缩：**必须与父层 Box 的 `systemBarsPadding()` 同源**（用 systemBars，
     // 而不是 navigationBars）——底栏靠这个值把玻璃向下补偿到屏幕底边；若两者不一致，
     // 胶囊下缘会留下一条没被玻璃盖住的缝，下层列表透色。
-    val bottomInset = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
 
     // 详情页音质面板宿主：三个详情 sheet 把面板内容挂到这里，由本文件在「迷你播放条之后」
-    // 统一渲染（对齐 Overlay.RENDER_ORDER 的 QUALITY_PICKER 层），从而面板盖住迷你条，
+    // 统一渲染（对齐 RENDER_ORDER 中 QUALITY_PICKER 的位置），从而面板盖住迷你条，
     // 观感与搜索页一致。此前面板内联在详情 sheet 内，必被后声明的 AppBottomBar 压住下半截。
     val detailPickerHost = remember { DetailQualityPickerHost() }
 
     // 返回手势退出确认：第一次返回弹窗，弹窗还开着再按一次返回（或点「退出」）才真退出
     var exitConfirm by remember { mutableStateOf(false) }
+
+    var playerPortraitForced by remember { mutableStateOf(false) }
+    remember(ctx) { LandscapeLockSettings.init(ctx) }
+    var landscapeLocked by remember { mutableStateOf(LandscapeLockSettings.locked) }
+    val landscapeWindow = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val hostActivity = remember(ctx) {
+        var probe: android.content.Context? = ctx
+        var found: android.app.Activity? = null
+        while (probe is android.content.ContextWrapper) {
+            if (probe is android.app.Activity) {
+                found = probe
+                break
+            }
+            probe = probe.baseContext
+        }
+        found
+    }
+
+    LaunchedEffect(uiState.playerOverlayVisible, playerPortraitForced, landscapeLocked, landscapeWindow) {
+        val target = when {
+            !uiState.playerOverlayVisible -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            playerPortraitForced -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            landscapeLocked && landscapeWindow ->
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER
+        }
+        if (hostActivity != null && hostActivity.requestedOrientation != target) {
+            hostActivity.requestedOrientation = target
+        }
+    }
+    LaunchedEffect(uiState.playerOverlayVisible, landscapeWindow, hostActivity) {
+        val activity = hostActivity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (uiState.playerOverlayVisible && landscapeWindow) {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+    LaunchedEffect(uiState.playerOverlayVisible) {
+        if (!uiState.playerOverlayVisible) playerPortraitForced = false
+    }
+
+    val heroFly = remember { Animatable(0f) }
+    var heroSlot by remember { mutableStateOf<PlayerHeroSlot?>(null) }
+    var heroFlying by remember { mutableStateOf(false) }
+    val heroActive = heroSlot != null && !landscapeWindow
+    LaunchedEffect(uiState.playerOverlayVisible) {
+        if (uiState.playerOverlayVisible) {
+            heroFlying = heroActive
+            heroFly.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = PlayerHeroOpenMs, easing = LinearEasing),
+            )
+        } else if (heroFly.value > 0.001f) {
+            heroFlying = heroActive
+            heroFly.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = PlayerHeroCloseMs, easing = LinearEasing),
+            )
+        }
+        heroFlying = false
+    }
+    val heroProgress: () -> Float = remember(heroFly) { { heroFly.value } }
+    val onHeroSlot: (PlayerHeroSlot?) -> Unit = remember { { heroSlot = it } }
+    val barCoverAlpha: () -> Float = remember(heroActive, heroFly) {
+        if (heroActive) ({ playerHeroBarAlpha(heroFly.value) }) else ({ 1f })
+    }
+    val playerCoverAlpha: () -> Float = remember(heroActive, heroFly) {
+        if (heroActive) ({ playerHeroSettle(heroFly.value) }) else ({ 1f })
+    }
 
     /** 「强制按源采样率输出」的说明弹窗（优势与代价）；false = 关着 */
     var followSourceNotice by remember { mutableStateOf(false) }
@@ -722,28 +833,24 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
     val tabStateHolder = rememberSaveableStateHolder()
 
     with(st) {
-    // 主页面判定：没有任何浮层 / 抽屉 / sheet，也没有子页面压在根页之上
-    // （`anyOverlayVisible` 已同时包含 `pageStack.isNotEmpty()`、⇄ 源选择与批量音质面板）。
-    // 主页面显示常驻底栏的「底栏态」；其余页面一律切到迷你播放态
-    // （两者互斥、画在同一槽位，不会同时出现）。
-    val isPrimaryPage = !anyOverlayVisible
+    // 底栏形态：
+    // - 主页面（无任何浮层 / 抽屉 / sheet / 子页面）→ 底栏态（四个 tab + 居中的封面）；
+    // - 其余一切 → 迷你播放态（封面左移、标题/歌手/进度淡入）。
+    // 两者互斥、画在同一槽位，由 `barMiniPlayer` 单一驱动。
+    // 底栏形态的「锁存」：播放页（全屏不透明页）打开期间**不更新**，其余任意浮层变化照旧跟随。
+    //
+    // 为什么必须锁存：`anyOverlayVisible` 含 `playerOverlayVisible`，于是「主页点封面开播放页」
+    // 会让底栏在同一帧 morph 去迷你态 —— 封面一边往播放页飞、一边被胶囊横向推到左侧，
+    // 飞行起点矩形在动画途中就变了（关的时候反向再来一次）。锁存后：
+    // 主页进来的播放页全程看到「底栏态」，详情页进来的全程看到「迷你态」，两套封面动画各有稳定起点。
+    var barMiniPlayer by remember { mutableStateOf(anyOverlayVisible) }
+    LaunchedEffect(anyOverlayVisible, uiState.playerOverlayVisible) {
+        if (!uiState.playerOverlayVisible) barMiniPlayer = anyOverlayVisible
+    }
     // 菜单抽屉及其子页面（设置 / 下载 / 缓存 / 插件 / 账号）一律不显示底部胶囊（含迷你播放态）
     // 「导入元数据」页同样不显示：它自己的取消/导入按钮就占在底栏那个位置，
     // 两个东西叠在一起会互相压住（而且那是"选完就走"的页面，不需要播放器在旁边）。
-    val hideBottomBar = uiState.drawerVisible ||
-        uiState.moreSettingsVisible ||
-        uiState.lxPluginManagerVisible ||
-        uiState.dsdOutputVisible ||
-        uiState.downloadQueueVisible ||
-        uiState.qobuzTokenVisible ||
-        uiState.kkboxAccountVisible ||
-        uiState.cacheClearVisible ||
-        uiState.contactVisible ||
-        uiState.updateVisible ||
-        uiState.localScanVisible ||
-        uiState.lanRemoteVisible ||
-        uiState.pageStack.lastOrNull() is LocalTagImportRoute ||
-        uiState.pageStack.lastOrNull() is LocalLyricImportRoute
+    // 判据本身在 `core/routing/OverlayStack.kt` 的 `BackTarget.barPolicy` 里，这里只取结果。
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = AppColors.background,
@@ -760,9 +867,14 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
         // - LocalCoverThemePalette：兜底底色（切歌时 360ms 补间，图没到之前垫着）
         // 主页 / 本地曲库各子页通过这两个 Local 渲染；各详情页各自用自己的封面。
         // 播放页不读它们 —— 播放页走 AnnieTokens.palette + 自己的背景。
+        val shellSelectionDrag = remember { SelectionDragRegistry() }
+        val shellSelectionBottomEdge = remember { SelectionBottomEdge() }
+        val shellHaptics = LocalHapticFeedback.current
         CompositionLocalProvider(
             LocalCoverThemePalette provides coverThemePalette,
             LocalAmbientCoverUrl provides themeCoverUrl,
+            LocalSelectionDragRegistry provides shellSelectionDrag,
+            LocalSelectionBottomEdge provides shellSelectionBottomEdge,
             // 行尾爱心（`SongRowActions`）的收藏状态与开关：一次注入，所有行共享
             LocalSongLike provides SongLikeBridge(
                 likedKeys = likedSongKeys,
@@ -771,7 +883,12 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onRemoveSong = { song -> favoriteViewModel.unlikeSong(song) },
             ),
         ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        val bottomInset = WindowInsets.systemBars.asPaddingValues().calculateBottomPadding()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .selectionDragHost(shellSelectionDrag, shellHaptics, shellSelectionBottomEdge),
+        ) {
             // 覆盖层可见性快照：**在这里算一次**，三个返回裁决点共用同一份。
             //
             // 以前每处各写 `uiState.toOverlayFlags()`，而有两个面板的可见性不在 `UiState` 里
@@ -781,8 +898,29 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
             val overlayFlags = uiState.toOverlayFlags(
                 translatePicker = translatePickerVisible,
                 sourcePicker = st.sourcePickerVisible,
-                searchSelection = selection.selectedSongs.isNotEmpty(),
+                searchSelection = selection.selecting,
+                playerPortrait = uiState.playerOverlayVisible && !playerPortraitForced && landscapeWindow,
+                tuning = tuningVisible,
+                outputCapabilities = capabilitiesVisible,
+                diagnostics = diagnosticsVisible,
             )
+            val topLayer = handleBack(overlayFlags)
+            val barPolicy = barPolicyOf(overlayFlags)
+            val hideBottomBar = barPolicy == BarPolicy.Hide ||
+                uiState.pageStack.lastOrNull() is LocalTagImportRoute ||
+                uiState.pageStack.lastOrNull() is LocalLyricImportRoute
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (overlayFlags.page || overlayFlags.anyModal || overlayFlags.anySheet) {
+                        Modifier.clearAndSetSemantics { }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
 
             // 根返回：**声明在最前面 → 优先级最低**，所有浮层 / 播放页 / tab 切换都先吃返回事件，
             // 只有回到「搜索页主界面」时才落到这里 —— 弹一次确认窗。
@@ -824,7 +962,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 selectionViewModel.clearAll()
             }
 
-            // ── 基础内容列（Overlay.COLUMN）：按 tab 切换 ──
+            // ── 基础内容列（RENDER_ORDER 的最底层）：按 tab 切换 ──
             //
             // 外面套 SaveableStateHolder：`when` 会把切走的页面移出组合树，
             // 页面内部的 `rememberLazyListState`（内部是 rememberSaveable）随之销毁，
@@ -851,6 +989,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                             rankFeed = rankFeedSt,
                             newTab = newTabSt,
                             appleRank = appleRankSt,
+                            appleGenre = appleGenreSt,
                             qobuzDiscover = qobuzDiscoverSt,
                             dl = dl,
                             uiViewModel = uiViewModel,
@@ -883,6 +1022,21 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     }
                 }
             }
+
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (overlayFlags.anyModal || overlayFlags.anySheet) {
+                        Modifier.clearAndSetSemantics { }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+
             // ── 详情浮层（RN zIndex 150） ──
             // 注入「详情页音质面板宿主」：详情 sheet 不再内联渲染音质面板，改由本文件在
             // AppBottomBar 之后统一渲染（见下方槽位），保证面板盖在迷你播放条之上。
@@ -899,18 +1053,10 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     val pageCanConsumeBack = handleBack(overlayFlags) == BackTarget.PAGE
                     uiState.pageStack.forEachIndexed { index, entry ->
                         key(entry.key) {
-                            // L1 每层的指针拦截只在这里做一次，各页面壳子不再各写一份：
-                            // scrim / 背景只画、不参与命中测试，页面里没有控件的空白处会把触摸漏给
-                            // 下层 —— 实测症状是「歌单详情页里还能按到一级栈的菜单按钮」，以及
-                            // 栈深 ≥2 时点透到下一层页面的列表。
-                            // 本节点在同一个 key 组内先声明 → 视觉上更靠下：页面里的真控件仍先命中，
-                            // 只有没人消费的触摸才落到这里被吃掉。
-                            Box(modifier = Modifier.fillMaxSize().blockTouches())
-                            val isTop = index == lastIndex
-                            val localTop = isTop && pageCanConsumeBack
-                            // 三个流媒体详情页**也传 localTop**（与下面「全部」页 / 本地页面一致）。
-                            // 曾经这里传的是裸 `isTop`，而三页内部都拿 `isTop` 当返回键开关，
-                            // 于是「栈顶且 ⋮ 面板 / 播放页开着」时页面仍会吃返回，在浮层背后把自己关掉。
+                            PageLayer(
+                                isTop = index == lastIndex,
+                                canConsumeBack = pageCanConsumeBack,
+                            ) { localTop ->
                             when (entry) {
                                 is AlbumRoute -> AlbumDetailSheet(
                                     data = entry.data,
@@ -1058,6 +1204,30 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                                         onMore = { song -> dl.openActions(song) },
                                         onOpenTarget = { target ->
                                             uiViewModel.pushRoute(target.toRoute())
+                                        },
+                                    )
+
+                                is com.annieplayer.annie_music.kt.core.state.AppleGenreDetailRoute ->
+                                    AppleGenreDetailScreen(
+                                        route = entry,
+                                        onClose = { uiViewModel.popRoute() },
+                                        state = appleGenreDetailSt,
+                                        currentSongId = currentSong?.id,
+                                        onPlaySong = { song, queue ->
+                                            with(st) { handlePlaySong(song, queue) }
+                                        },
+                                        onMore = { song -> dl.openActions(song) },
+                                        onOpenTarget = { target ->
+                                            uiViewModel.pushRoute(target.toRoute())
+                                        },
+                                        onOpenRoom = { roomId, title ->
+                                            uiViewModel.pushRoute(
+                                                com.annieplayer.annie_music.kt.core.state.NewTabRoomRoute(
+                                                    platform = st.searchPlatform,
+                                                    roomId = roomId,
+                                                    title = title,
+                                                ),
+                                            )
                                         },
                                     )
 
@@ -1380,17 +1550,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                                     }
                                 }
 
-                                // ── 外站全屏详情：链接解析进入 ──
-                                // 以前是 `SearchScreenState` 上的一对局部 var，绕过整条栈；
-                                // 现在压进 pageStack，返回键 / 层级 / 被播放页盖住全部自动生效。
-                                //
-                                // 和其它栈内页面一样套 `LocalOverlayFrame`：
-                                // - 它提供 scrim + 150ms 滑入/滑出 + `closing` 防重入；
-                                // - 它把自己的 `requestClose` 注册进 `PageCloseRelay`，于是返回键
-                                //   和顶栏箭头走**同一条**关闭路径（先滑出、再 popRoute）。
-                                // 这两页以前自己 `BackHandler { popRoute() }`，等于第二条独立出栈路径，
-                                // 会在 `QobuzTokenSheet` / `KkboxAccountSheet`（在 `GlobalOverlays` 里
-                                // 排在 `pageStack` 之前注册）打开时抢返回，把整页关掉。
+                            }
                             }
                         }
                     }
@@ -1398,7 +1558,13 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
             )
             }
 
+        }
+
+        ProvideOverlayTopLayer(topLayer) {
+        Box(modifier = Modifier.fillMaxSize()) {
+
             // ── 菜单抽屉（RN zIndex 200） ──
+            A11yTopLayer(BackTarget.MENU_DRAWER) {
             MenuDrawer(
                 visible = uiState.drawerVisible,
                 onClose = { uiViewModel.setDrawerVisible(false) },
@@ -1461,13 +1627,18 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onPcVersion = {
                     uriHandler.openUri("https://github.com/Zhou1019-1/AnniePlayer-LXversion-Windows")
                 },
+                onProjectRepo = {
+                    uriHandler.openUri("https://github.com/Zhou1019-1/AnniePlayer-LXversion-Android")
+                },
                 lxPluginCount = lxPlugins.size,
                 onManageLxPlugins = { uiViewModel.setLxPluginManagerVisible(true) },
                 localScanExcluded = localScanExcluded.size,
                 onLocalScan = { uiViewModel.setLocalScanVisible(true) },
             )
+            }
 
             // ── 下载任务整页（声明在抽屉之后 → 盖住抽屉；抽屉不收，返回先关本页、再关抽屉） ──
+            A11yTopLayer(BackTarget.DOWNLOAD_QUEUE) {
             DownloadQueueSheet(
                 visible = uiState.downloadQueueVisible,
                 tasks = downloadTasks,
@@ -1490,20 +1661,28 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
             )
 
             // ── Qobuz Token / KKBOX 账号管理浮层（抽屉入口；之前仅置位布尔、未挂载） ──
+            }
+            A11yTopLayer(BackTarget.APPLE_SERVICE) {
             AppleServiceSheet(
                 visible = uiState.appleServiceVisible,
                 onClose = { uiViewModel.setAppleServiceVisible(false) },
             )
+            }
+            A11yTopLayer(BackTarget.QOBUZ_TOKEN) {
             QobuzTokenSheet(
                 visible = uiState.qobuzTokenVisible,
                 qobuzViewModel = qobuzViewModel,
                 onClose = { uiViewModel.setQobuzTokenVisible(false) },
             )
+            }
+            A11yTopLayer(BackTarget.KKBOX_ACCOUNT) {
             KkboxAccountSheet(
                 visible = uiState.kkboxAccountVisible,
                 kkboxViewModel = kkboxViewModel,
                 onClose = { uiViewModel.setKkboxAccountVisible(false) },
             )
+            }
+            A11yTopLayer(BackTarget.LOCAL_SCAN) {
             LocalScanSheet(
                 visible = uiState.localScanVisible,
                 scanning = localLibraryState.scanning,
@@ -1512,8 +1691,11 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onRescan = { localLibraryViewModel.refresh(ctx, force = true) },
                 onApplyScope = { localLibraryViewModel.refresh(ctx, force = false) },
             )
+            }
 
             // ── 更多设置整页（抽屉入口；打开关闭交互与下载任务页一致） ──
+            A11yTopLayer(BackTarget.MORE_SETTINGS) {
+            Box(modifier = Modifier.fillMaxSize().hideWhenPageSheetOpen()) {
             MoreSettingsScreen(
                 visible = uiState.moreSettingsVisible,
                 groups = moreSettingsGroups(
@@ -1534,14 +1716,10 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     onToggleUsbExclusive = { on ->
                         MoreSettings.setUsbExclusive(on)
                         if (on) {
-                            UsbAudioDirect.audioDevices(ctx).firstOrNull()?.let { device ->
-                                UsbAudioDirect.requestPermission(ctx, device) {}
-                            }
+                            usbdacEnsurePermissions(ctx)
                         }
                     },
                     outputToggles = outputToggles,
-                    usbdacDirect = usbdacDirectState,
-                    onToggleUsbdacDirect = { on -> MoreSettings.setUsbdacDirect(on) },
                     onPickOutputToggles = { MoreSettings.setOutputToggles(it) },
                     aaudioExclusive = aaudioExclusiveState,
                     onToggleAaudioExclusive = { MoreSettings.setAaudioExclusive(it) },
@@ -1607,24 +1785,33 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 ),
                 onClose = { uiViewModel.setMoreSettingsVisible(false) },
             )
+            }
+            }
 
+            A11yTopLayer(BackTarget.TUNING) {
             TuningSheet(
                 visible = tuningVisible,
                 onClose = { tuningVisible = false },
             )
+            }
 
+            A11yTopLayer(BackTarget.OUTPUT_CAPABILITIES) {
             OutputCapabilitiesSheet(
                 visible = capabilitiesVisible,
                 onClose = { capabilitiesVisible = false },
             )
+            }
 
             // 通用日志面板：应用内环形缓冲，不经过 logcat（本 ROM 会按配额丢应用日志）
+            A11yTopLayer(BackTarget.DIAGNOSTICS) {
             DiagnosticsSheet(
                 visible = diagnosticsVisible,
                 onClose = { diagnosticsVisible = false },
             )
+            }
 
             // ── 落雪插件管理页（声明在更多设置之后 → 盖住它；返回先关本页、再关设置页） ──
+            A11yTopLayer(BackTarget.LX_PLUGIN_MANAGER) {
             LxPluginManagerSheet(
                 visible = uiState.lxPluginManagerVisible,
                 plugins = lxPlugins,
@@ -1634,9 +1821,11 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onDelete = { id -> LxPluginRegistry.delete(id) },
                 onImportClick = { lxImportChooserVisible = true },
             )
+            }
 
             // ── DSD 输出页（更多设置的子页）：声明在更多设置之后 → 盖住它，
             //    返回时先关本页再关设置页（`BACK_RULES` 里 DSD_OUTPUT 也排在 MORE_SETTINGS 之前）──
+            A11yTopLayer(BackTarget.DSD_OUTPUT) {
             DsdOutputSheet(
                 visible = uiState.dsdOutputVisible,
                 mode = dsdMode,
@@ -1688,6 +1877,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onPickRate = { level, rate -> MoreSettings.setDsdPcmRate(level, rate) },
                 onClose = { uiViewModel.setDsdOutputVisible(false) },
             )
+            }
 
             // 「重采样目标 / 输出位深」上的 ⓘ（DSD 例外说明）已随「自选采样率」一起删除：
             // 那段文案解释的是"为什么 DSD 不走这个档位"，档位本身不存在了，
@@ -1742,7 +1932,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     AppBottomBar(
                         selectedTab = selectedTab,
                         onSelectTab = { appShellViewModel.selectTab(it) },
-                        isMiniPlayer = !isPrimaryPage,
+                        isMiniPlayer = barMiniPlayer,
                         bottomInset = bottomInset,
                         coverUrl = currentSong?.cover.orEmpty(),
                         fallbackCoverUrl = colorState.currentCoverUrl,
@@ -1754,16 +1944,27 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                         progress = playerViewModel.progress,
                         onOpenPlayer = { uiViewModel.setPlayerOverlayVisible(true) },
                         modifier = Modifier
-                            .align(Alignment.BottomCenter),
+                            .align(Alignment.BottomCenter)
+                            .then(
+                                if (barPolicy == BarPolicy.Keep) {
+                                    Modifier
+                                } else {
+                                    Modifier.clearAndSetSemantics { }
+                                },
+                            ),
                         glassCoverUrl = pageTint?.coverUrl.orEmpty(),
+                        coverAlpha = barCoverAlpha,
                     )
                 }
             }
 
             // ── 全屏播放页浮层（RN zIndex 300） ──
+            A11yTopLayer(BackTarget.PLAYER_OVERLAY) {
             PlayerOverlay(
                 visible = uiState.playerOverlayVisible,
                 onClose = { uiViewModel.setPlayerOverlayVisible(false) },
+                progress = heroProgress,
+                slideFrom = bottomInset + AppSize.bottomBarCoverSize,
             ) {
                 PlayerScreen(
                     player = playerState,
@@ -1809,8 +2010,34 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     onCoverChanged = { url ->
                         colorViewModel.setCurrentCoverUrl(url)
                     },
+                    landscapeLocked = landscapeLocked,
+                    onToggleLandscapeLock = {
+                        val next = !landscapeLocked
+                        landscapeLocked = next
+                        LandscapeLockSettings.locked = next
+                        Toast.makeText(
+                            ctx,
+                            if (next) "已固定横屏 · 返回手势退出" else "已解除横屏固定",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    coverAlpha = playerCoverAlpha,
+                    onCoverSlot = onHeroSlot,
                 )
             }
+            }
+
+            if (heroActive && heroFlying) {
+                PlayerHeroFlightHost(
+                    progress = heroProgress,
+                    miniState = barMiniPlayer,
+                    bottomInset = bottomInset,
+                    dst = heroSlot,
+                    cover = currentSong?.cover?.ifEmpty { colorState.currentCoverUrl }.orEmpty(),
+                )
+            }
+
+        }
 
             // ── 多选操作抽屉（搜索结果 / 歌手全部单曲共用） ──
             // 页面只把「已选歌曲 + 属于哪一边 + 是谁打开的」交出来，两个动作都在这里执行；
@@ -1834,6 +2061,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 }
                 uiViewModel.closeMultiSelectSheet()
             }
+            A11yTopLayer(BackTarget.MULTI_SELECT) {
             MultiSelectSheet(
                 visible = multiSelect != null,
                 count = multiSelect?.songs?.size ?: 0,
@@ -1884,6 +2112,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     if (songs.isNotEmpty()) uiViewModel.setLocalDeleteBatch(songs)
                 },
             )
+            }
 
             // ── 「添加到」面板（选歌单） ──
             // 多选态的「加入到歌单」直接弹它。**必须由宿主在底栏之上渲染**：
@@ -1893,6 +2122,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
             if (playlistPickerRequest != null) {
                 BackHandler { uiViewModel.closePlaylistPicker() }
             }
+            A11yTopLayer(BackTarget.PLAYLIST_PICKER) {
             PlaylistPickerSheet(
                 visible = playlistPickerRequest != null,
                 options = remember(favoriteSnapshot, playlistPickerRequest) {
@@ -1931,8 +2161,10 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 },
                 onAddToFavorites = null,
             )
+            }
 
             // ── 歌曲操作面板（⋮，内部含多歌手选择） ──
+            A11yTopLayer(BackTarget.SONG_ACTIONS) {
             SongActionsSheet(
                 visible = uiState.songActionsVisible,
                 song = uiState.songActionsSong ?: currentSong,
@@ -2081,6 +2313,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     }
                 },
             )
+            }
 
             // ── 本地歌曲删除确认（⋮ →「删除」，此时 ⋮ 面板已收起） ──
             // 必须在 SongActionsSheet **之后**声明：注册逆序派发 → 它先吃返回。
@@ -2106,10 +2339,10 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 val deleteFileExists = remember(deletePath) {
                     deletePath.isNotEmpty() && File(deletePath).isFile
                 }
+                A11yTopLayer(BackTarget.LOCAL_DELETE) {
                 LocalDeleteModal(
                     visible = deleteTarget != null,
-                    songTitle = deleteMeta?.title?.ifBlank { null } ?: modalSong.title,
-                    songSubtitle = listOfNotNull(
+                    songTitle = deleteMeta?.title?.ifBlank { null } ?: modalSong.title,                    songSubtitle = listOfNotNull(
                         (deleteMeta?.artist?.ifBlank { null } ?: modalSong.artist)
                             .takeIf { it.isNotBlank() },
                         deleteMeta?.album?.ifBlank { null } ?: modalSong.album,
@@ -2127,6 +2360,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     },
                     onClose = { uiViewModel.setLocalDeleteTarget(null) },
                 )
+                }
             }
 
             // ── 本地歌曲批量删除确认（多选抽屉 / 详情页「删除」） ──
@@ -2135,6 +2369,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 val batchPaths = remember(deleteBatch) {
                     deleteBatch.map { it.id.removePrefix("local:") }.filter { it.isNotEmpty() }
                 }
+                A11yTopLayer(BackTarget.LOCAL_DELETE) {
                 LocalDeleteModal(
                     visible = true,
                     songTitle = "已选 ${deleteBatch.size} 首",
@@ -2151,9 +2386,11 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                     title = "删除 ${deleteBatch.size} 首歌",
                     subtitle = "将从本地曲库移除这 ${deleteBatch.size} 首歌",
                 )
+                }
             }
 
             // ── 下载音质选择（单曲） ──
+            A11yTopLayer(BackTarget.QUALITY_PICKER) {
             QualityPickerSheet(
                 visible = uiState.pickerVisible,
                         qualities = uiState.pickerSong?.qualities ?: listOf(Quality.k128k),
@@ -2167,10 +2404,12 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 },
                 onCancel = { uiViewModel.setPicker(false) },
             )
+            }
 
             // ── 下载音质选择（批量） ──
             // 候选歌曲来自 `dl.batchPickerSongs`（由「多选操作」抽屉交进来），
             // 不再从某个多选状态里读 —— 那两个选中状态分属不同持有者。
+            A11yTopLayer(BackTarget.QUALITY_PICKER) {
             QualityPickerSheet(
                         visible = dl.batchPickerVisible,
                         qualities = batchDownloadQualities(dl.batchPickerSongs),
@@ -2198,12 +2437,14 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 },
                 onCancel = { dl.closeBatchPicker() },
             )
+            }
 
             // ── 详情页音质选择（专辑 / 歌手 / 歌单 sheet 提供内容） ──
             // 声明在 AppBottomBar 之后 → 面板盖住迷你播放条，效果与搜索页一致（对齐 RENDER_ORDER）。
             detailPickerHost.slot?.invoke()
 
             // ── 播放队列浮层 ──
+            A11yTopLayer(BackTarget.QUEUE) {
             QueueSheet(
                 visible = uiState.queueVisible,
                 queue = playerState.queue,
@@ -2218,8 +2459,10 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 // 拖拽排序：只重排队列 + 修下标，不重建播放器队列（当前曲不中断）
                 onMove = { from, to -> playerViewModel.moveInQueue(from, to) },
             )
+            }
 
             // ── 搜索源选择面板（⇄ 呼出） ──
+            A11yTopLayer(BackTarget.SOURCE_PICKER) {
             SourcePickerSheet(
                 visible = sourcePickerVisible,
                 options = pickerOptions,
@@ -2227,11 +2470,15 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onSelect = { index -> handleSourceSelect(index) },
                 onClose = { sourcePickerVisible = false },
             )
+            }
 
+            A11yTopLayer(BackTarget.CONTACT) {
             ContactModal(
                 visible = uiState.contactVisible,
                 onClose = { uiViewModel.setContactVisible(false) },
             )
+            }
+            A11yTopLayer(BackTarget.UPDATE_DIALOG) {
             UpdateSheet(
                 visible = uiState.updateVisible,
                 status = updateStatus,
@@ -2248,6 +2495,8 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 },
                 onClose = { uiViewModel.setUpdateVisible(false) },
             )
+            }
+            A11yTopLayer(BackTarget.CACHE_CLEAR) {
             CacheClearModal(
                 visible = uiState.cacheClearVisible,
                 loading = cacheItemsLoading,
@@ -2286,6 +2535,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 },
                 onClose = { uiViewModel.setCacheClearVisible(false) },
             )
+            }
 
             // ── 下载开始提示：安卓原生 Toast（约 2 秒自动消失，不再像以前那样常驻到下载结束） ──
             LaunchedEffect(toastId) {
@@ -2303,6 +2553,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
             // 【必须声明在最上层】：下载可能从播放页 / ⋮ 面板 / 详情页发起，
             // 若被这些浮层盖住，用户看到的仍是下层界面，点到的是本层看不见的遮罩 →
             // 触发「不写入翻译」并让下载继续，表现为「没选就把流程跑完了」。
+            A11yTopLayer(BackTarget.TRANSLATE_PICKER) {
             TranslatePickerSheet(
                 visible = translatePickerVisible,
                 langs = translatePickerLangs,
@@ -2310,9 +2561,11 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 onSelect = { TranslatePicker.resolve(it) },
                 onCancel = { TranslatePicker.resolve(null) },
             )
+            }
 
             // 「插件管理」行右侧「+」：先选导入方式（在线 / 本地），再走各自流程
             if (lxImportChooserVisible) {
+                UnscaledContent {
                 AlertDialog(
                     onDismissRequest = { lxImportChooserVisible = false },
                     containerColor = AppColors.surface,
@@ -2344,6 +2597,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                         }
                     },
                 )
+                }
             }
 
             LxImportUrlDialog(
@@ -2367,8 +2621,11 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                 },
             )
 
-            // ── 退出确认（第一次返回叫出弹窗） ──
-            // 弹窗是 Dialog，返回键由它自己的 `onDismissRequest` 接住。
+            BackHandler(enabled = handleBack(overlayFlags) == BackTarget.PLAYER_PORTRAIT) {
+                playerPortraitForced = true
+            }
+
+            // ── 退出确认（第一次返回叫出弹窗） ──            // 弹窗是 Dialog，返回键由它自己的 `onDismissRequest` 接住。
             //
             // **语义：返回 = 取消**。之前这里写成「返回就直接退出」，于是「第一次返回弹窗、第二次
             // 返回秒退」—— 用户根本没机会点「取消」，等于弹窗白弹。现在：
@@ -2376,6 +2633,7 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
             //   · 点窗外 → 已禁用（误触代价太大）
             //   · 只有点「退出」才真的退出
             if (exitConfirm) {
+                UnscaledContent {
                 AlertDialog(
                     onDismissRequest = { exitConfirm = false },
                     properties = DialogProperties(dismissOnClickOutside = false),
@@ -2405,15 +2663,29 @@ val translatePickerSongTitle by TranslatePicker.songTitle.collectAsState()
                         }
                     },
                 )
+                }
             }
 
             // ── 工具箱：遥控 PC 端安妮播放器（整页浮层，最后声明 = 返回最先收到） ──
+            A11yTopLayer(BackTarget.LAN_REMOTE) {
             LanRemoteSheet(
                 visible = uiState.lanRemoteVisible,
                 onClose = { uiViewModel.setLanRemoteVisible(false) },
             )
+            }
+        }
         }
         }   // CompositionLocalProvider（氛围主题色）闭合
     }
+    }
+}
+
+private fun usbdacEnsurePermissions(context: android.content.Context) {
+    runCatching {
+        dev.usbdac.UsbDac.attachedDacs(context).forEach { device ->
+            if (!dev.usbdac.UsbDac.hasPermission(context, device)) {
+                dev.usbdac.UsbDac.requestPermission(context, device) {}
+            }
+        }
     }
 }

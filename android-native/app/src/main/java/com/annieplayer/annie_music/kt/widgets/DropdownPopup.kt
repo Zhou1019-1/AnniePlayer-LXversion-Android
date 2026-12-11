@@ -9,6 +9,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -93,6 +95,8 @@ internal fun DropdownPopup(
     gap: Dp = 0.dp,
     /** 面板相对触发器**左边缘**的横向偏移（px）。默认 0 = 左对齐触发器 */
     anchorStartPx: Int = 0,
+    /** 非空 = 展开时播报「已展开<标题>」。`focusable = false` 不会把读屏焦点搬进面板，必须自己喊一声 */
+    a11yTitle: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var mounted by remember { mutableStateOf(expanded) }
@@ -104,6 +108,11 @@ internal fun DropdownPopup(
             mounted = false
         }
     }
+    if (a11yTitle != null) ExpandAnnouncement(expanded, a11yTitle)
+    val backOwner = LocalOnBackPressedDispatcherOwner.current
+    if (backOwner != null) {
+        BackHandler(enabled = expanded) { onDismiss() }
+    }
     if (!mounted) return
 
     // 真正的进场：先承认"不可见"，下一帧再推向可见 —— 否则没有动画
@@ -111,8 +120,6 @@ internal fun DropdownPopup(
     LaunchedEffect(expanded) { visibility.targetState = expanded }
 
     val gapPx = with(LocalDensity.current) { gap.roundToPx() }
-    // 返回键**不在这里接**：调用方（设置页）在页面级统一处理"有下拉就先收下拉"。
-    // 这里再注册一个会和页面那个抢派发顺序，两套逻辑谁先收不好推理 —— 只留一处。
     Popup(
         alignment = Alignment.TopStart,
         offset = IntOffset(anchorStartPx, anchorHeightPx + gapPx),

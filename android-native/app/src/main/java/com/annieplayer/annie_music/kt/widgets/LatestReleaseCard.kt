@@ -20,6 +20,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +70,13 @@ internal fun latestReleaseTrackCountText(count: Int): String =
 internal fun latestReleaseTitle(name: String, kind: String): String =
     if (kind.isEmpty()) name else "$name - $kind"
 
+internal fun latestReleaseLabel(title: String, dateText: String, countText: String): String = buildList {
+    add("最新发行")
+    if (title.isNotBlank()) add(title)
+    if (dateText.isNotBlank()) add(dateText)
+    if (countText.isNotBlank()) add(countText)
+}.joinToString("，")
+
 @Composable
 internal fun LatestReleaseCard(
     cover: Any?,
@@ -82,6 +92,9 @@ internal fun LatestReleaseCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(AppRadius.r20))
             .background(AppColors.whiteA06)
+            .semantics {
+                contentDescription = latestReleaseLabel(title, dateText, countText)
+            }
             .clickableRipple(onClick)
             .padding(AppSpacing.sp12),
         verticalAlignment = Alignment.CenterVertically,
@@ -109,6 +122,7 @@ internal fun LatestReleaseCard(
             if (dateText.isNotEmpty()) {
                 Text(
                     text = dateText,
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = AppColors.textSecondary,
                     fontSize = AppFontSize.size13,
                     maxLines = 1,
@@ -117,6 +131,7 @@ internal fun LatestReleaseCard(
             }
             Text(
                 text = title,
+                modifier = Modifier.clearAndSetSemantics { },
                 color = AppColors.textPrimary,
                 fontSize = AppFontSize.size17,
                 fontWeight = FontWeight.SemiBold,
@@ -126,6 +141,7 @@ internal fun LatestReleaseCard(
             if (countText.isNotEmpty()) {
                 Text(
                     text = countText,
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = AppColors.textSecondary,
                     fontSize = AppFontSize.size13,
                     maxLines = 1,

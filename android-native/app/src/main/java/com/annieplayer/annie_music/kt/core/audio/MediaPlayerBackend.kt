@@ -16,10 +16,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import com.annieplayer.annie_music.kt.core.audio.dsp.NativeUacStream
-import com.annieplayer.annie_music.kt.core.audio.dsp.UacOpenDecision
-import com.annieplayer.annie_music.kt.core.audio.dsp.UacOpenPolicy
-import com.annieplayer.annie_music.kt.core.audio.dsp.UacOpenRequest
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -49,6 +45,7 @@ import com.annieplayer.annie_music.kt.core.audio.dap.ReloadBurst
 import com.annieplayer.annie_music.kt.core.audio.dap.reloadBurstReset
 import com.annieplayer.annie_music.kt.core.audio.dap.reloadBurstStep
 import com.annieplayer.annie_music.kt.core.audio.dsd.DsdTransport
+import com.annieplayer.annie_music.kt.core.audio.dsd.DsdDowngradeReason
 import com.annieplayer.annie_music.kt.core.audio.dsd.DsdTransportDecision
 import com.annieplayer.annie_music.kt.core.audio.dsd.dopFrameRate
 import com.annieplayer.annie_music.kt.core.audio.dsd.dsdSinkFor
@@ -330,15 +327,14 @@ class MediaPlayerBackend(
 
     @Volatile
     private var _plannedSinkPath: SinkKind = SinkKind.audioTrack
-    private val _downgradeNotice: DowngradeNotice? get() = _routing?.notice
+    private val _downgradeNotice: DowngradeNotice?
+        get() = if (_routingStale) null else _routing?.notice
 
-    /** 独占端点上真正跑的位深（USB 的 subslot / AAudio 的 HAL 格式）；0 = 未知 */
-    private val _streamDepth: Int get() = _routing?.depth ?: 0
+    private val _streamDepth: Int get() = if (_routingStale) 0 else _routing?.depth ?: 0
 
-    /** 实测通路是否**可信**（上报过、且没被"用户改了通路"作废） */
     private val _routingKnown: Boolean get() = _routing != null && !_routingStale
 
-    /** 用户改了通路 → 上一次实测结论作废，下一次上报即便数值相同也要重新走一遍 */
+    /** 用户在设置里改了任意通路开关 = 上一次实测结论作废 */
     private fun _invalidateRouting() {
         if (_routing != null) _routingStale = true
     }
@@ -522,33 +518,10 @@ class MediaPlayerBackend(
 
             // 4) bit-perfect groundwork
             _audioOutput = AudioOutputController(_context)
-            AudioDirectProbe.extraReprobe = { _readUsbDescriptorForPanel() }
+            _scheduleUsbdacDescriptor()
+            _scheduleUsbdacCaps()
+            _scheduleUsbdacAutoProbe()
             _audioOutput?.onDevicesChanged = change@{
-                // USB 独占 claim/release 接口会让内核驱动回绑/摘除，系统因此看到设备增删。
-                // 那是我方动作的回声，不是我方要响应的事件 —— 不挡住就会
-                // 「重建 → 设备事件 → 再重建」自激，换率切歌时正好踩两次。
-                // 但**不能整条丢弃**：拔插很快时真事件会落在窗口内，吞掉它就得等切歌才恢复。
-                if (UsbAudioDirect.selfEcho()) {
-                    RuntimeLog.record("路由", "自方 USB 动作引起的设备变化，稍后重新评估")
-                    _mainHandler.postDelayed({
-                        runCatching {
-                            if (MoreSettings.usbExclusive) {
-                                _retryUsbAttach()
-                            } else {
-                                _applyOutputPolicy(_lastAudioInfo)
-                                _reloadCurrentSource()
-                            }
-                        }
-                    }, DEVICE_REEVALUATE_MS)
-                    return@change
-                }
-                // **内置 DAC 的 DIRECT 轨开关同样是自方回声。**
-                //
-                // 它一开一关，系统就看到一个输出设备增删，于是这里会把
-                // `AudioDirectProbe` / `SystemSinkProbe` 全部作废、跑一遍二十来条
-                // 试探轨（实测 logcat 里那一刻有一批 `PlayerBase::~PlayerBase`），
-                // 再 `_reloadCurrentSource()` 两次 —— 正好把用户刚点的那首歌拆掉。
-                // 症状：DSD 放完切普通歌，界面切过去了但一个字节都不出声。
                 if (dapSelfEcho()) {
                     RuntimeLog.record("路由", "自方内置 DAC 直通流引起的设备变化，忽略")
                     return@change
@@ -564,12 +537,11 @@ class MediaPlayerBackend(
                     return@change
                 }
                 BluetoothCodec.refresh()
-                // 拔插会换设备：DAC 能力（raw alt / 支持的帧率）作废，下次配置重读。
-                // 不清的话，换一台没有 raw 通道的 DAC 之后 Native 仍按旧的 caps 判定。
-                _usbDacCaps = null
-                _usbDacCapsDeviceId = -1
-                // 换设备 = 换能力：上一台接不住的直出方式，这一台可能接得住
                 _failedTransports.clear()
+                _dopPadded.clear()
+                _forgetUsbdacDevice()
+                _scheduleUsbdacDescriptor()
+                _scheduleUsbdacCaps()
                 RuntimeLog.record(
                     "路由",
                     "输出设备变化 → ${_audioOutput?.currentRoute()}，" +
@@ -604,6 +576,14 @@ class MediaPlayerBackend(
                         _reloadCurrentSource()
                     }
                 }
+                // 探测会反复 claim 设备，必须排在独占开流之后：先让
+                // `_reloadCurrentSource()` / `_retryUsbAttach()` 把独占流开起来，
+                // 再等一个 `USB_ATTACH_RETRY_MS + 2000` 才轮到我方探测。
+                // 反过来（探测先跑）必然撞 `BUSY` → 独占开流失败 → 回落系统通路。
+                _mainHandler.postDelayed(
+                    { runCatching { _scheduleUsbdacAutoProbe() } },
+                    USB_ATTACH_RETRY_MS + 2_000L,
+                )
             }
             // codec 协商结果（率 / 位深）是蓝牙这条链的唯一真相来源，但它**比路由事件来得晚**：
             // `onDevicesChanged` 当场 `_applyOutputPolicy` + `_reloadCurrentSource`，而那时
@@ -643,25 +623,7 @@ class MediaPlayerBackend(
     private fun _bindRendererCallbacks(renderersFactory: AnnieRenderersFactory) {
         // 输出通路读取器：只用于状态展示（哪条通路在响）。
         renderersFactory.routeProvider = { _audioOutput?.currentRoute() }
-        renderersFactory.outputDeviceIdProvider = { _audioOutput?.currentOutputDevice()?.id ?: 0 }
         renderersFactory.policyProvider = { MoreSettings.playbackPolicy() }
-        // AAudio 独占中途失败 → 回到主线程重建音源。
-        // 那时该采样率已被标成不可独占，所以下一次 configure 会选系统引擎（不会死循环）。
-        renderersFactory.onAaudioFailure = { reason, tag ->
-            AudioDirectProbe.recordPlaybackFailure("AAudio 独占中断：$reason")
-            // 记住这次失败：设备接不住某个档位的直接通路时，不记就会「每首歌都白试一次」，
-            // 表现为每首开头先静音/爆一下再降级。换设备时清空（见 onDevicesChanged）。
-            //
-            // **键必须用 sink 在开流时快照的标签**，不是这里现读 `_dsdTransport`：
-            // 失败常常发生在用户已经切过模式之后，现读会把"Native 失败"记成"dop 失败"，
-            // 于是用户自己选的 DoP 下次被当成已失败直接降级 → 表现为"切完没声音"。
-            if (tag.isNotEmpty()) {
-                _failedTransports.add(tag)
-            } else if (_dsdTransport.isRaw) {
-                _failedTransports.add(_transportKey(_dsdTransport, _activeDsdLevel))
-            }
-            _mainHandler.post { runCatching { _reloadCurrentSource() } }
-        }
         // **本次 configure 的全部意图，一个值。** sink 在 `configure()` 开头取一次快照，
         // 之后整条 configure 只读那份快照。
         //
@@ -691,16 +653,6 @@ class MediaPlayerBackend(
                 aaudioDopExclusive = _aaudioDopExclusive(_activeDsdLevel),
             )
         }
-        // "用户到底按没按暂停"。`AaudioSink` 那条自愈（数据还在来就 resume）只看 sink 自己的
-        // `playRequested`，而那个标志会与播放器失步；这里给它一票否决，否则手动暂停后
-        // 管线里剩下的那几块数据会在约一秒后把声音重新拉起来。
-        //
-        // 读的是**本实例的 volatile 副本**，不是 `_player.playWhenReady`：那个字段跨线程读不可靠
-        // （见 `_playWhenReady`）。重绑时先同步一次，`adoptEngine` 复用旧 factory 也不会漏。
-        _playWhenReady = _player?.playWhenReady == true
-        _playWhenReadyAtMs = android.os.SystemClock.elapsedRealtime()
-        renderersFactory.playIntent = { _playWhenReady }
-        renderersFactory.playIntentAt = { _playWhenReadyAtMs }
         // DAP 内置 DAC 直通：普通 PCM / DoP 走 DIRECT PCM 端口，raw native 走私有 DSD 容器，
         // 分流依据是**源自己声明的字节形状**（见 `_openDapDirect`）。
         renderersFactory.dapOpener = { format -> _openDapDirect(format) }
@@ -722,8 +674,6 @@ class MediaPlayerBackend(
                 _mainHandler.post { runCatching { _reloadCurrentSource() } }
             }
         }
-        // raw DSD 帧一律不进处理器链（系统通路也一样）：重采样会把它当 PCM 算
-        renderersFactory.rawFrames = { _dsdTransport.isRaw }
         // 实际生效通路：与设置里的「意图」分开记。降级是事实，不能写回设置。
         // 三个字段一次性换成一个值 —— 不存在"改了 path 没改 notice"这种中间态。
         renderersFactory.onSinkRouting = { path, notice, depth ->
@@ -735,125 +685,11 @@ class MediaPlayerBackend(
                 _routingStale = false
                 _mainHandler.post {
                     runCatching {
-                        // 通路第一次落到 USB 直连时读一次 DAC 能力：DoP / Native 的成立与否
-                        // 取决于「有没有 raw alt」「这台设备收不收这个帧率」，不读就只能一律降级。
-                        // 读到（或换了设备）就算一次"计划变化"，必须重建 —— transport 是在
-                        // `_setSource` 里算死的，不重建的话这一首仍按 PCM 送。
-                        val capsChanged = if (path == SinkKind.usbUac && !_usbdacHeld) {
-                            _refreshUsbDacCaps()
-                        } else {
-                            false
-                        }
-                        // **这里不许比「计划指纹」。**
-                        //
-                        // 指纹里有一项是 DSD 传输方式的判定结论，而那个判定读的
-                        // `_pathForDsd()` 又建立在 `_routing`（**本回调正在写的值**）之上：
-                        //   - `_setSource` 记录指纹时，这一首还没 configure → `_routing` 还是上一条通路
-                        //     → 记下 `…:pcm`；
-                        //   - configure 之后本回调算出 `…:native` → 判定"计划变了" → 把**刚刚起播**的源换掉。
-                        // 于是每次起播都会自杀一次（实测：起播 400 ms 后必定发生），
-                        // 而那次自杀又因为在非 IDLE 上调 `prepare()` 而把播放器永久钉在 BUFFERING。
-                        //
-                        // 指纹只留给设置 / 蓝牙那两处比 —— 它们由**外部事件**触发，没有这层自指。
                         _applyOutputPolicy(_lastAudioInfo)
-                        if (capsChanged) _reloadCurrentSource()
                     }
                 }
             }
         }
-    }
-
-    /**
-     * 读一次 DAC 能力（有没有 raw DSD 通道、两侧各声明了哪些率）。
-     *
-     * 必须真的去看描述符：`UsbDacCaps` 之前从未被赋值，`decideDsdTransport` 永远拿到
-     * `null`，于是 Native 恒降 DoP —— 用户看到的就是「开了独占也选不了 Native」。
-     *
-     * 按 (输出设备 id) 缓存：`UsbAudioDirect.capabilities` 要开一次 USB 连接再关，
-     * 每首歌都做是浪费；设备换了（拔插）由 `onDevicesChanged` 清空缓存。
-     */
-    @Volatile
-    private var _usbDescDeviceId = -1
-
-    private val _usbDescExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "annie-usb-desc").apply { isDaemon = true }
-    }
-
-    private val _usbDescBusy = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    private fun _readUsbDescriptorForPanel() {
-        if (!_usbDescBusy.compareAndSet(false, true)) return
-        _usbDescExecutor.execute {
-            runCatching { _readUsbDescriptorBlocking() }
-            _usbDescBusy.set(false)
-        }
-    }
-
-    private fun _readUsbDescriptorBlocking() {        val dev = runCatching {
-            UsbAudioDirect.audioDevices(_context).firstOrNull {
-                UsbAudioDirect.hasPermission(_context, it)
-            }
-        }.getOrNull() ?: return
-        val id = (dev.vendorId shl 16) or (dev.productId and 0xFFFF)
-        if (id == _usbDescDeviceId && AudioDirectProbe.hasUsbDescriptor()) return
-        val caps = runCatching { UsbAudioDirect.capabilities(_context, dev) }.getOrNull() ?: return
-        _usbDescDeviceId = id
-        if (caps != _usbDacCaps) {
-            _usbDacCaps = caps
-            _usbDacCapsDeviceId = _audioOutput?.currentOutputDevice()?.id ?: 0
-        }
-        AudioDirectProbe.recordUsbDescriptor(
-            pcm = caps.pcmRates,
-            raw = caps.rawRates,
-            hasRaw = caps.hasRawAlt,
-        )
-    }
-
-    private fun _deviceFixedRate(route: AudioRoute, halRates: List<Int>, sourceRate: Int): Int {
-        if (route != AudioRoute.usb) return 0
-        val caps = _usbDacCaps
-        val decision = UacOpenPolicy.decide(caps, UacOpenRequest(rate = sourceRate))
-        if (decision is UacOpenDecision.Play && decision.rate != sourceRate) return decision.rate
-        if (caps != null && caps.pcmRates == null && caps.uacVersion <= 1 && halRates.size == 1) {
-            return halRates.first()
-        }
-        return 0
-    }
-
-    private fun _refreshUsbDacCaps(): Boolean {
-        val out = _audioOutput ?: return false
-        if (_effectivePath != SinkKind.usbUac) {
-            // 通路暂时不是 USB **不代表**设备能力变了：DAC 还插着，raw alt 还在。
-            //
-            // 以前这里把 `_usbDacCaps` 清成 null 并把"清掉了什么"当返回值交给调用方当
-            // `capsChanged`——那是两个错叠在一起：
-            //
-            // 1. `decideDsdTransport` 对 `caps == null` 的处理是"Native 一律降 DoP"
-            //    （`DsdDowngradeReason.DeviceUnknown`）。于是任何一次落回系统通路的
-            //    configure 之后，**用户再选 Native 也永远只会得到 DoP** —— 表现就是
-            //    「暂停一会儿自动跳 DoP」「切 Native 没反应」。
-            // 2. 返回值 true 会强制 `_reloadCurrentSource()`，而这次重建又会再 configure
-            //    一次，把通路再翻一次 —— 自激环的第二条腿。
-            //
-            // 清空只该发生在**设备真的换了**（`onDevicesChanged` / 拔插）时，那两处已经做了。
-            return false
-        }
-        val deviceId = out.currentOutputDevice()?.id ?: 0
-        if (deviceId == _usbDacCapsDeviceId && _usbDacCaps != null) return false
-        val dev = UsbAudioDirect.audioDevices(_context)
-            .firstOrNull { UsbAudioDirect.hasPermission(_context, it) } ?: return false
-        val caps = UsbAudioDirect.capabilities(_context, dev)
-        if (caps != null) {
-            AudioDirectProbe.recordUsbDescriptor(
-                pcm = caps.pcmRates,
-                raw = caps.rawRates,
-                hasRaw = caps.hasRawAlt,
-            )
-        }
-        val changed = caps != _usbDacCaps
-        _usbDacCaps = caps
-        _usbDacCapsDeviceId = deviceId
-        return changed
     }
 
     /**
@@ -1083,12 +919,12 @@ class MediaPlayerBackend(
                 }
             } else {
                 // 建源同步失败：走一次完整起播，它会自己重新解析
-                _scope.launch { _playAbsIndex(_currentAbsIndex) }
+                _scope.launch { _playAbsIndex(_currentAbsIndex, autoPlay = wasPlaying) }
             }
         } else {
             // 没有可恢复的直链（或队列已经空了）：走一次完整起播，它会重新解析
             RuntimeLog.record("音频", "重建引擎后没有可用直链，改走完整起播：$reason")
-            _scope.launch { _playAbsIndex(_currentAbsIndex) }
+            _scope.launch { _playAbsIndex(_currentAbsIndex, autoPlay = wasPlaying) }
         }
     }
 
@@ -1108,12 +944,10 @@ class MediaPlayerBackend(
         _audioOutput = AnnieAudioHolder.audioOutput ?: AudioOutputController(_context)
         _audioOutput?.onDevicesChanged = {
             BluetoothCodec.refresh()
-            // 拔插会换设备：DAC 能力作废，下次配置重新读
-            _usbDacCaps = null
-            _usbDacCapsDeviceId = -1
             _failedTransports.clear()
-            // 不在这里 invalidate：能力探测的结论取决于 HAL / 设备，不随路由切换变。
-            // 之前每次都清缓存 → 探测永远跑不完 → 一直显示"检测中"。
+            _dopPadded.clear()
+            _forgetUsbdacDevice()
+            _scheduleUsbdacDescriptor()
             _applyOutputPolicy(_lastAudioInfo)
             _reloadCurrentSource()
         }
@@ -1474,8 +1308,7 @@ class MediaPlayerBackend(
      * 所以独占时 `player.volume` 恒 1f，衰减只在 [ExclusiveVolume] 一处发生。
      */
     private fun _exclusiveVolumeActive(): Boolean =
-        _routingKnown &&
-            (_effectivePath == SinkKind.usbUac || _effectivePath == SinkKind.oboe)
+        _effectivePath == SinkKind.usbUac || _effectivePath == SinkKind.oboe
 
     /** 把当前该用的音量同步给播放器（模式切换后必须调一次，否则切回调音会静音或爆音） */
     private fun _syncOutputVolume() {
@@ -1532,7 +1365,7 @@ class MediaPlayerBackend(
      * 步骤与 Dart 一一对应：发切歌意图 -> 立即暂停旧曲 -> 解析 URL（先缓存后网络）->
      * 设置音源（失败清缓存重试一次）-> 清零失败计数、自动 play、预取后续。
      */
-    private suspend fun _playAbsIndex(index: Int, resumeMs: Long = 0L) {
+    private suspend fun _playAbsIndex(index: Int, resumeMs: Long = 0L, autoPlay: Boolean = true) {
         val queue = _queue
         if (queue.isEmpty()) return
         if (index < 0 || index >= queue.size) return
@@ -1554,7 +1387,7 @@ class MediaPlayerBackend(
             mapOf(
                 PlayerBackend.EVENT_SWITCH_TO to index,
                 PlayerBackend.EVENT_START_AT to (resumeMs / 1000.0).coerceAtLeast(0.0),
-                "isPlaying" to true,
+                "isPlaying" to autoPlay,
             ),
         )
         val url = _inSwitchWindow { _resolveUrl(index, item, false) }
@@ -1575,9 +1408,11 @@ class MediaPlayerBackend(
 
         _consecutiveFailures = 0
         if (resumeMs > 0L) _armResumeSeek(resumeMs)
-        _player?.play()
-        // 起播同样要验：`configure` 发生了但一个样本都不来，也是"界面正常、没声"
-        _armDataFlowVerify("起播 index=$index")
+        if (autoPlay) {
+            _player?.play()
+            // 起播同样要验：`configure` 发生了但一个样本都不来，也是"界面正常、没声"
+            _armDataFlowVerify("起播 index=$index")
+        }
         _ensureServiceStarted()
         // 随机模式：起播成功就立刻定下「下一首」，预取与自动切都认这一个
         if (_appLoopMode == LoopMode.shuffle) {
@@ -2398,16 +2233,12 @@ class MediaPlayerBackend(
                 MoreSettings.loudnessNormalization,
             ) { _, _, _, _, _ -> Unit }
                 .collect {
-                    // 用户主动改了通路：实测结论作废，计划先按**意图**算。
+                    // 用户主动改了通路：实测结论一律作废，计划先按**意图**算。
                     //
-                    // 不这么做会连着重建两次：第一次按旧通路算（例如仍按 systemMix 定 48k），
-                    // 新 configure 起来后才报回 usbDirect，于是计划又变一次、再重建一次。
-                    // 播放中切换通路的代价就是一次断音，多付一次等于断两次。
-                    if (MoreSettings.usbExclusive != (_effectivePath == SinkKind.usbUac) ||
-                        MoreSettings.aaudioExclusive != (_effectivePath == SinkKind.oboe)
-                    ) {
-                        _invalidateRouting()
-                    }
+                    // 以前只在"意图与实测通路不一致"时才作废 —— 那条判据漏了最关键的一种：
+                    // 开关关掉、而当时本来就在系统通路，两者"一致"，于是那条降级通知永远
+                    // 留在状态里，切歌也不刷新，界面一直显示一个早已不成立的结论。
+                    _invalidateRouting()
                     if (MoreSettings.aaudioExclusive) {
                         AudioDirectProbe.warmUpAaudioAsync {
                             _applyOutputPolicy(_lastAudioInfo)
@@ -2417,6 +2248,7 @@ class MediaPlayerBackend(
                     // 不清的话：在「播放器内置 DAC」上失败过一次，之后无论怎么切回来都
                     // 直接判 `TransportFailed`，用户会以为这个模式坏了。
                     _failedTransports.clear()
+                    _dopPadded.clear()
                     // **重建风暴护栏也一起清**：用户操作是新意图，不该被"上一条通路那几次
                     // 失败重建"吃掉额度。不清的话，切通路时那次**唯一**的重建会被护栏拦下
                     // —— 界面已经变了、音源没换，表现成"切完没反应、只有重启才生效"。
@@ -2528,7 +2360,7 @@ class MediaPlayerBackend(
             rs.configureFor(
                 enabled = plan.sampleRate > 0,
                 targetRate = plan.sampleRate,
-                targetDepth = 0,
+                targetDepth = plan.bitDepth,
                 lowpassHz = 0,
                 sourceBits = resampleAttenuationBits(_lastAudioInfo?.codec, _lastAudioInfo?.bitDepth ?: 0),
                 transBand = resampleTransitionBandPercent(_lastAudioInfo?.codec),
@@ -2609,7 +2441,8 @@ class MediaPlayerBackend(
             } else {
                 runCatching { p.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
             }
-            _scope.launch { _playAbsIndex(_currentAbsIndex, keepMs) }
+            val wantPlay = runCatching { p.playWhenReady }.getOrDefault(false)
+            _scope.launch { _playAbsIndex(_currentAbsIndex, keepMs, autoPlay = wantPlay) }
             return
         }
         if (action == ReloadAction.rebuildEngine) {
@@ -2674,9 +2507,9 @@ class MediaPlayerBackend(
      * 2. 没有授权就请求（系统框），拿到后立刻重建音源。
      */
     private fun _retryUsbAttach() {
-        val device = UsbAudioDirect.audioDevices(_context).firstOrNull() ?: return
-        if (!UsbAudioDirect.hasPermission(_context, device)) {
-            UsbAudioDirect.requestPermission(_context, device) { granted ->
+        val device = _usbdac.attached().firstOrNull() ?: return
+        if (!_usbdac.hasPermission(device)) {
+            _usbdac.requestPermission(device) { granted ->
                 if (granted) {
                     _applyOutputPolicy(_lastAudioInfo)
                     _reloadCurrentSource()
@@ -2717,7 +2550,6 @@ class MediaPlayerBackend(
      */
     private fun _applyOutputPolicy(info: AudioInfo?) {
         val out = _audioOutput ?: return
-        runCatching { _readUsbDescriptorForPanel() }
         val factory = _renderersFactory
         val route = _outputRoute(out)
         // 独占生效时**不请求音频焦点**：独占通路绕开 AudioFlinger，与别的 App 不共享输出，
@@ -2919,9 +2751,13 @@ class MediaPlayerBackend(
                 "deliv=${plan.deliveredRate} native=$nativeRate " +
                 "raw=${_dsdTransport.key} tag=${_transportKey(_dsdTransport, _activeDsdLevel)} " +
                 "dsdnote=${_dsdTransportNotice?.name} " +
+                "dcap=$_dsdCapsNote " +
                 // 内置 DAC 那条流上一次开流的一句话结论。这台 DAP 的 logcat 不留 app 日志，
                 // 没有这一栏就只能猜"为什么又降级了"。
                 "dap=${com.annieplayer.annie_music.kt.core.audio.dap.NativeDapDac.lastOpenNote} " +
+                "uopen=$_usbdacOpens aprobe=$_usbdacAutoProbeNote fix=" +
+                "${_usbdacFixedRate()}/${_usbdacMaxDepth()}/${_usbdacRejectedRates.size} " +
+                "vol=${UsbdacNotes.lastVolumeNote.ifBlank { "-" }} " +
                 // 反复 configure = 反复重建 AudioTrack = 位置追踪器反复复位（时间轴看起来会变慢）
                 "cfg=${AnnieAudioSink.configureCount} cfglast=${AnnieAudioSink.lastConfigureNote} " +
                 // **不变式检查**：真正交给 AudioTrack 的率必须等于计划交付率。
@@ -2984,7 +2820,7 @@ class MediaPlayerBackend(
                     dsdTargetRate = plan.dsdTargetRate,
                     dsdTransport = _dsdTransport,
                     dsdDowngradeReason = _dsdTransportNotice,
-                    dsdRawAlt = _usbDacCaps?.hasRawAlt == true,
+                    dsdRawAlt = false,
                     rateFallback = plan.fallback,
                     // 实测可用最高率（只读缓存，不建轨）—— 与 `deviceMaxRate`（声明）并列，
                     // 用户能看出"设备说自己能、实际建不出来"这件事
@@ -3076,6 +2912,13 @@ class MediaPlayerBackend(
         )
         val plannedHead = plannedChain.firstOrNull()
         _plannedSinkPath = plannedHead ?: SinkKind.audioTrack
+        val usbHead = plannedHead == SinkKind.usbUac
+        val fixedRate = _usbdacFixedRate()
+        val dsdTarget = if (fixedRate > 0 && dsdTargetRate > 0 && dsdTargetRate != fixedRate) {
+            fixedRate
+        } else {
+            dsdTargetRate
+        }
         return resolveOutputPlan(
             mode = policy.modeAt(route == AudioRoute.bluetooth),
             route = route,
@@ -3088,9 +2931,14 @@ class MediaPlayerBackend(
             aaudioExclusive = aaudioReady,
             followSourceRate = policy.toggles.followSourceRate,
             fullChain = localPath.isNotEmpty() && FfmpegLocalRoute.useFullChain(localPath),
-            dsdTargetRate = dsdTargetRate,
+            dsdTargetRate = dsdTarget,
             rawPassthrough = rawPassthrough,
-            deviceFixedRate = _deviceFixedRate(route, out?.devicePcmRates().orEmpty(), sourceRate),
+            deviceFixedRate = if (!usbHead) {
+                0
+            } else {
+                fixedRate.takeIf { it > 0 } ?: _usbdacLearnedRate(sourceRate)
+            },
+            deviceDepth = if (usbHead) _usbdacMaxDepth() else 0,
             exclusiveSink = plannedHead == SinkKind.usbUac || plannedHead == SinkKind.oboe,
             bitExactSink = plannedHead == SinkKind.usbUac,
             exclusiveDepth = caps.exclusiveNativeDepth,
@@ -3263,12 +3111,32 @@ class MediaPlayerBackend(
             DsdOutputMode.native -> DsdTransport.native
         }
         val dopExclusive = _aaudioDopExclusive(level)
+        val sink = _pathForDsd(wanted, dopExclusive)
+        if (level != null && wanted != DsdTransport.pcm && sink == SinkKind.usbUac) {
+            _awaitUsbdacCaps(1500L)
+            _ensureUsbdacDescriptor()
+            val caps = _usbdacDsdCaps()
+            _dsdCapsNote = if (caps == null) {
+                "none"
+            } else {
+                "raw=${caps.rawRates.size}@${caps.rawRates.sorted().joinToString(",")}" +
+                    " dop=${caps.dopMaxBitRate ?: 0} pcm=${caps.pcmRates?.size ?: -1}" +
+                    " lvl=${level.bitRate / com.annieplayer.annie_music.kt.core.audio.dsd.NATIVE_WORD_DIVISOR}" +
+                    " probe=$_usbdacCapsProbeNote"
+            }
+            return com.annieplayer.annie_music.kt.core.audio.dsd.resolveUsbDsdTransport(
+                wanted = wanted,
+                level = level,
+                caps = caps,
+                failed = { _transportKey(it, level) in _failedTransports },
+            )
+        }
         return resolveDsdChain(
             wanted = wanted,
             level = level,
-            sink = _pathForDsd(wanted, dopExclusive),
+            sink = sink,
             routingKnown = _routingKnown,
-            caps = _usbDacCaps,
+            caps = null,
             // 内置 DAC 直通有没有**实测**通。只有它是 true，`path == dapDirect` 时才肯给
             // `native`；否则按"没测过"降到 PCM（`DapNotMeasured`）。
             // 用 `_dapWorkingNow()` 而不是裸字段：快照有就用快照（防"播放中重测"），
@@ -3301,18 +3169,13 @@ class MediaPlayerBackend(
     private fun _transportKey(transport: DsdTransport, level: DsdLevel?): String =
         "${transport.key}@${level?.bitRate ?: 0}"
 
-    /**
-     * USB 直连时读到的 DAC 能力。`null` = 还没读过 —— 那时 DoP / Native 一律降 PCM。
-     *
-     * 读它要真的解析一次描述符，而解析又必须在**开流之前**完成（否则 DoP 的第一帧
-     * 已经送出去了）。所以这里有缓存：`UacEngine` 每次开流把结果留在 native 侧，
-     * 首次起播仍走 PCM，探到能力后由 `_reloadCurrentSource()` 切到 DoP / Native。
-     */
-    @Volatile
-    private var _usbDacCaps: com.annieplayer.annie_music.kt.core.audio.dsd.UsbDacCaps? = null
+    private val _dopPadded = java.util.concurrent.CopyOnWriteArraySet<Int>()
 
-    /** 读到 [_usbDacCaps] 时的输出设备 id；换了设备就重读 */
-    private var _usbDacCapsDeviceId: Int = -1
+    private fun _recordTransportFailure(transport: DsdTransport, level: DsdLevel?) {
+        if (level == null || !transport.isRaw) return
+        if (transport == DsdTransport.dop && _dopPadded.add(level.bitRate)) return
+        _failedTransports.add(_transportKey(transport, level))
+    }
 
     /**
      * 本次会话里**已经失败过**的 `方式@档位`（见 [_transportKey]）。
@@ -3338,6 +3201,9 @@ class MediaPlayerBackend(
     /** 这一首 DoP / Native 没走成的原因；null = 意图成立或本来就不是 DSD */
     @Volatile
     private var _dsdTransportNotice: com.annieplayer.annie_music.kt.core.audio.dsd.DsdDowngradeReason? = null
+
+    @Volatile
+    private var _dsdCapsNote: String = "-"
 
     /**
      * 排队中的那次切模式重建。保存句柄是为了**取消上一次**：切歌之后陈旧的那次
@@ -3378,6 +3244,7 @@ class MediaPlayerBackend(
                 // 用户显式改模式 = 重新给这条路一次机会（失败记忆只该驱动自动降级，
                 // 不该压过用户的选择）。只在**真的重建**时清，被合并掉的那几次不清。
                 _failedTransports.clear()
+                _dopPadded.clear()
                 _applyOutputPolicy(_lastAudioInfo)
                 _reloadCurrentSource()
                 // **出口校验**：这次重建期间用户可能又改了 —— 那样本次构建的就是旧模式。
@@ -3669,32 +3536,66 @@ class MediaPlayerBackend(
      * ⚠️ 私有容器只认探测测到的**那个率**。探测按 DSD64 跑，所以 DSD128 以上现在会退到
      * DoP / PCM —— 这是"不拿没测过的组合去赌"的代价，等探测支持按档位跑再放开。
      */
+    private fun _openUsbdacWithRetry(
+        request: dev.usbdac.StreamRequest,
+        policy: dev.usbdac.OutputPolicy,
+    ): dev.usbdac.SelectedOutput {
+        var last: dev.usbdac.DacException? = null
+        for (attempt in 0..2) {
+            try {
+                return _usbdac.openDirect(request, policy)
+            } catch (e: dev.usbdac.DacException) {
+                last = e
+                val transient = e.code == dev.usbdac.DacErrorCode.BUSY ||
+                    e.code == dev.usbdac.DacErrorCode.CLAIM ||
+                    e.code == dev.usbdac.DacErrorCode.TRANSFER
+                if (!transient) throw e
+                if (attempt < 2) {
+                    RuntimeLog.record("usbdac", "开流瞬时失败 ${e.code}，第 ${attempt + 1} 次重试")
+                    runCatching { Thread.sleep(20L * (attempt + 1)) }
+                }
+            }
+        }
+        throw last ?: dev.usbdac.DacException(dev.usbdac.DacErrorCode.OPEN_FAILED, "打开失败")
+    }
+
     private fun _openUsbdacDirect(
         format: androidx.media3.common.Format,
     ): UsbdacOpen {
-        if (!MoreSettings.playbackPolicy().usbdacDirect) {
-            return UsbdacOpen.NotApplicable
-        }
-        val transport = _dsdTransport
         val level = _activeDsdLevel
+        val declared = com.annieplayer.annie_music.kt.core.audio.ffmpeg.FfmpegOutputStream
+            .transportOf(_fullChainPath)
+        val transport = if (level == null) DsdTransport.pcm else (declared ?: _dsdTransport)
+        val raw = level != null && transport.isRaw
+        val dopPadded = transport == DsdTransport.dop && level != null && level.bitRate in _dopPadded
         val packing = when {
-            !transport.isRaw -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM
-            transport == DsdTransport.dop -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP
+            !raw -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.PCM
+            transport == DsdTransport.dop ->
+                com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP_PADDED
             else -> com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.NATIVE_BE
         }
-        val request = if (transport.isRaw) {
-            if (level == null) {
-                UsbdacNotes.lastOpenNote = "usbdac: skip raw dsd without level"
-                return UsbdacOpen.NotApplicable
+        val request = if (raw) {
+            if (transport == DsdTransport.dop) {
+                usbdacPcmRequest(
+                    sampleRate = level.dopFrameRate,
+                    channels = format.channelCount,
+                    pcmEncoding = androidx.media3.common.C.ENCODING_PCM_32BIT,
+                    ratePolicy = dev.usbdac.RatePolicy.EXACT,
+                ) ?: run {
+                    UsbdacNotes.lastOpenNote = "usbdac: dop 无 32bit 载波请求"
+                    return UsbdacOpen.NotApplicable
+                }
+            } else {
+                usbdacRequest(
+                    sampleRate = format.sampleRate,
+                    channels = format.channelCount,
+                    bitDepth = 24,
+                    dsdBitRate = level.bitRate,
+                    transport = transport,
+                    ratePolicy = dev.usbdac.RatePolicy.EXACT,
+                    dopBitDepth = if (dopPadded) 32 else 24,
+                )
             }
-            usbdacRequest(
-                sampleRate = format.sampleRate,
-                channels = format.channelCount,
-                bitDepth = 24,
-                dsdBitRate = level.bitRate,
-                transport = transport,
-                ratePolicy = dev.usbdac.RatePolicy.EXACT,
-            )
         } else {
             usbdacPcmRequest(
                 sampleRate = format.sampleRate,
@@ -3708,37 +3609,537 @@ class MediaPlayerBackend(
         }
         val policy = usbdacPolicy(
             takeOverDac = true,
-            allowConversion = false,
+            allowConversion = !raw,
             allowFixedVolume = true,
             forceDirect = true,
+            dopConfirmed = false,
+            dsdSubslot = if (transport == DsdTransport.native) 4 else null,
+            dsdBigEndian = if (transport == DsdTransport.native) true else null,
         )
-        val selected = try {
-            _usbdac.openDirect(request, policy)
+        val opened = try {
+            _openUsbdacWithRetry(request, policy)
         } catch (e: dev.usbdac.DacException) {
             UsbdacNotes.lastOpenNote = "usbdac: ${transport.key} ${e.code} ${e.detail}"
+            when (e.code) {
+                dev.usbdac.DacErrorCode.PERMISSION_DENIED -> {
+                    _usbdacRequestPermission()
+                    return UsbdacOpen.Failed(e.code.name, e.detail, DowngradeReason.UsbNoPermission)
+                }
+                dev.usbdac.DacErrorCode.OPEN_FAILED -> {
+                    return UsbdacOpen.Failed(e.code.name, e.detail, DowngradeReason.UsbNoDevice)
+                }
+                dev.usbdac.DacErrorCode.CLAIM,
+                dev.usbdac.DacErrorCode.TRANSFER,
+                -> {
+                    _recordTransportFailure(transport, level)
+                    return UsbdacOpen.Failed(e.code.name, e.detail, transient = true)
+                }
+                dev.usbdac.DacErrorCode.BUSY -> {
+                    return UsbdacOpen.Failed(e.code.name, e.detail, transient = true)
+                }
+                else -> Unit
+            }
+            _recordTransportFailure(transport, level)
             return UsbdacOpen.Failed(e.code.name, e.detail)
         } catch (e: Throwable) {
             UsbdacNotes.lastOpenNote = "usbdac: ${transport.key} ${e::class.java.simpleName} ${e.message}"
+            _recordTransportFailure(transport, level)
             return UsbdacOpen.Failed(e::class.java.simpleName, e.message ?: "")
-        } ?: run {
-            return UsbdacOpen.Failed("NOT_DIRECT", UsbdacNotes.lastFailure)
         }
-        UsbdacNotes.lastOpenNote = "usbdac: opened ${selected.format} transport=${transport.key}"
+        val stream = opened
+        val wire = stream.format
+        com.annieplayer.annie_music.kt.core.audio.dap.dapTrace("C") {
+            "ubdac wire=${wire.sampleRate}/${wire.subslotBytes}/${wire.channels}" +
+                " enc=${wire.encoding.name} padded=$dopPadded " +
+                runCatching { dev.usbdac.UsbdacTiming.flush() }.getOrDefault("") +
+                "native " + runCatching { dev.usbdac.UsbdacTiming.nativeTiming() }.getOrDefault("")
+        }
+        val effectivePacking = if (transport == DsdTransport.dop) {
+            if (wire.subslotBytes >= 4) {
+                com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP_PADDED
+            } else {
+                com.annieplayer.annie_music.kt.core.audio.dsd.DsdUnpack.Packing.DOP
+            }
+        } else {
+            packing
+        }
+        runCatching { stream.session?.capabilities }.getOrNull()?.let {
+            _usbdacCaps = it
+            _rememberUsbdacCaps(it)
+        }
+        if (!raw) {
+            val decision = stream.decision
+            val converted = decision.conversion
+            _learnUsbdacWire(
+                requested = format.sampleRate,
+                wireRate = converted?.targetSampleRate?.takeIf { it > 0 }
+                    ?: (decision.wireFormat?.sampleRate ?: 0),
+                wireDepth = decision.wireFormat?.validBits?.takeIf { it in 16..24 } ?: 0,
+            )
+        }
+        val want = when (transport) {
+            DsdTransport.native -> dev.usbdac.StreamEncoding.DSD_NATIVE
+            DsdTransport.dop -> null
+            DsdTransport.pcm -> null
+        }
+        if (want != null && wire.encoding != want) {
+            val got = wire.encoding.name
+            runCatching { stream.close() }
+            val line = "usbdac: ${transport.key} 被降级成 $got"
+            UsbdacNotes.lastOpenNote = line
+            UsbdacNotes.lastFailure = line
+            _recordTransportFailure(transport, level)
+            return UsbdacOpen.Failed("DEGRADED", got)
+        }
+        UsbdacNotes.lastOpenNote =
+            "usbdac: opened $wire transport=${transport.key} padded=$dopPadded"
         _usbdacHeld = true
+        _usbdacOpens++
+        val generation = ++_usbdacGeneration
         return UsbdacOpen.Opened(
             _usbdac.port(
-                selected,
+                stream,
                 onFailure = { line ->
-                    _usbdacHeld = false
-                    UsbdacNotes.lastFailure = line
-                    _mainHandler.post { runCatching { _reloadCurrentSource() } }
+                    if (generation == _usbdacGeneration) {
+                        _usbdacHeld = false
+                        UsbdacNotes.lastFailure = line
+                        _recordTransportFailure(transport, level)
+                        _mainHandler.post { runCatching { _reloadCurrentSource() } }
+                    }
                 },
-                packing = packing,
+                packing = effectivePacking,
+                pcmEncoding = format.pcmEncoding,
+                frameBytes = format.channelCount * PcmGain.sampleBytes(format.pcmEncoding),
             ),
         )
     }
 
     private val _usbdac by lazy { UsbdacOutputFactory(_context) }
+
+    @Volatile
+    private var _usbdacCaps: dev.usbdac.DacCapabilities? = null
+
+    @Volatile
+    private var _usbdacCapsKey: String = ""
+
+    @Volatile
+    private var _usbdacAlts: List<com.annieplayer.annie_music.kt.core.audio.usb.UsbPcmAlt> = emptyList()
+
+    @Volatile
+    private var _usbdacDescriptor: com.annieplayer.annie_music.kt.core.audio.usb.UsbAudioCaps? = null
+
+    @Volatile
+    private var _usbdacDescriptorKey: String = ""
+
+    private fun _usbdacAttachedKey(): String =
+        runCatching {
+            _usbdac.attached().firstOrNull { _usbdac.hasPermission(it) }
+        }.getOrNull()?.let { "${it.vendorId}:${it.productId}:${it.deviceName}" }.orEmpty()
+
+    private val _usbdacFacts by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "annie-usbdac-facts").apply { isDaemon = true }
+        }
+    }
+
+    private fun _readUsbdacDescriptor() {
+        val key = _usbdacAttachedKey()
+        if (key.isEmpty()) return
+        val raw = runCatching { _usbdac.rawDescriptors() }.getOrNull() ?: return
+        val parsed = runCatching {
+            com.annieplayer.annie_music.kt.core.audio.usb.UsbAudioDescriptor.parse(raw)
+        }.getOrNull() ?: return
+        if (parsed.alts.isEmpty()) return
+        _usbdacDescriptor = parsed
+        _usbdacDescriptorKey = key
+        _usbdacAlts = parsed.alts
+        RuntimeLog.record(
+            "usbdac",
+            "描述符 $key UAC${parsed.uacVersion} " + parsed.alts.joinToString(";") {
+                "alt${it.altSetting}:${it.rates.joinToString("/").ifEmpty { "?" }}/${it.validBits}bit" +
+                    if (it.raw) "(raw)" else ""
+            },
+        )
+    }
+
+    private fun _scheduleUsbdacDescriptor() {
+        _usbdacFacts.execute { runCatching { _readUsbdacDescriptor() } }
+    }
+
+    @Volatile
+    private var _usbdacCapsProbing: Boolean = false
+
+    @Volatile
+    private var _usbdacCapsProbeNote: String = "-"
+
+    private fun _scheduleUsbdacCaps() {
+        _usbdacFacts.execute {
+            runCatching {
+                if (_usbdacCapsProbing) return@runCatching
+                val key = _usbdacAttachedKey()
+                if (key.isEmpty()) {
+                    _usbdacCapsProbeNote = "nokey"
+                    return@runCatching
+                }
+                if (_usbdacCaps != null && key == _usbdacCapsKey) {
+                    _usbdacCapsProbeNote = "cached"
+                    return@runCatching
+                }
+                _usbdacCapsProbing = true
+                try {
+                    AudioSelfAction.mark()
+                    val probe = runCatching { _usbdac.capabilities() }
+                    val caps = probe.getOrNull()
+                    if (caps == null) {
+                        _usbdacCapsProbeNote =
+                            "err:" + (probe.exceptionOrNull()?.let {
+                                it::class.java.simpleName + "/" + (it.message ?: "")
+                            } ?: "null")
+                        return@runCatching
+                    }
+                    _usbdacCaps = caps
+                    _usbdacCapsKey = key
+                    _usbdacCapsProbeNote = "ok"
+                    _rememberUsbdacCaps(caps)
+                    RuntimeLog.record(
+                        "usbdac",
+                        "能力 $key nativeDsd=${caps.nativeDsdBitRates} " +
+                            "dopMax=${caps.dopMaxDsdBitRate} raw=${caps.supportsNativeDsd} " +
+                            "pcm=${caps.pcmSampleRates}",
+                    )
+                } finally {
+                    _usbdacCapsProbing = false
+                }
+            }
+        }
+    }
+
+    @Volatile
+    private var _usbdacAutoProbeBusy: Boolean = false
+
+    @Volatile
+    private var _usbdacAutoProbeNote: String = "-"
+
+    @Volatile
+    private var _usbdacAutoProbePending: Boolean = false
+
+    @Volatile
+    private var _usbdacProbeRecord: UsbdacProbeRecord? = null
+
+    private val _usbdacProber by lazy { UsbdacAutoProber(_usbdac) }
+
+    private fun _scheduleUsbdacAutoProbe() {
+        if (_usbdacAutoProbeBusy) {
+            _usbdacAutoProbeNote = "single"
+            return
+        }
+        _usbdacAutoProbeBusy = true
+        val playingNow = runCatching {
+            _player?.isPlaying == true || _player?.playWhenReady == true
+        }.getOrDefault(true)
+        _usbdacFacts.execute {
+            try {
+                _runUsbdacAutoProbe(playingNow)
+            } finally {
+                _usbdacAutoProbeBusy = false
+            }
+        }
+    }
+
+    private fun _runUsbdacAutoProbe(playingNow: Boolean) {
+        if (playingNow) {
+            _usbdacAutoProbeNote = "playing"
+            _usbdacAutoProbePending = true
+            return
+        }
+        if (_routingKnown && _effectivePath == SinkKind.usbUac) {
+            _usbdacAutoProbeNote = "usbactive"
+            _usbdacAutoProbePending = true
+            return
+        }
+        val device = runCatching {
+            _usbdac.attached().firstOrNull { _usbdac.hasPermission(it) }
+        }.getOrNull()
+        if (device == null) {
+            _usbdacAutoProbeNote = "nodevice"
+            return
+        }
+        val model = "${device.vendorId}:${device.productId}"
+        _ensureUsbdacDescriptor()
+        val attached = _usbdacAttachedKey()
+        val uac = _usbdacDescriptor?.takeIf { _usbdacDescriptorKey == attached }?.uacVersion
+            ?: _usbdacCaps?.takeIf { _usbdacCapsKey == attached }?.let {
+                if (it.uacVersion == dev.usbdac.UacVersion.V1) 1 else 2
+            }
+            ?: 0
+        AudioSelfAction.mark()
+        val descriptor = _usbdacDescriptor.takeIf { _usbdacDescriptorKey == attached }
+        val hint = UsbdacProbeHint(
+            declaredPcmRates = descriptor?.pcmRates.orEmpty().toSet(),
+            rawAltPresent = descriptor?.rawAlt == true,
+            descriptorKnown = descriptor != null,
+        )
+        val round = runCatching {
+            _usbdacProber.run(device.vendorId, device.productId, uac, hint)
+        }.getOrNull()
+        AudioSelfAction.mark()
+        if (round == null) {
+            _usbdacAutoProbeNote = "err"
+            return
+        }
+        _usbdacProbeRecord = round.record
+        _usbdacAutoProbePending = false
+        _usbdacAutoProbeNote = "ok:" + round.elapsedMs + "ms"
+        _saveUsbdacProbe(model, UsbdacProbeCodec.encode(round.record))
+        RuntimeLog.record(
+            "usbdac",
+            "独占探测 " + usbdacProbeSummary(round.record, round.elapsedMs, round.aborted),
+        )
+        runCatching { _writeUsbdacProbeFile(round) }
+        _mainHandler.post { runCatching { _applyProbedUsbdacPlan() } }
+    }
+
+    private fun _applyProbedUsbdacPlan() {
+        val before = _lastPlanKey
+        val plan = _currentPlan()
+        val key = _planKeyOf(plan)
+        _applyOutputPolicy(_lastAudioInfo)
+        if (before == null || before == key) return
+        if (_player?.isPlaying == true || _player?.playWhenReady == true) return
+        if (!outletNeedsReload(plan.deliveredRate, plan.bitDepth, AnnieAudioSink.lastConfigureNote)) {
+            return
+        }
+        RuntimeLog.record("usbdac", "实测结论改变了计划，重建音源 $before → $key")
+        _reloadCurrentSource()
+    }
+
+    private fun _consumeUsbdacAutoProbePending() {
+        if (!_usbdacAutoProbePending) return
+        if (_player?.isPlaying == true || _player?.playWhenReady == true) return
+        if (_routingKnown && _effectivePath == SinkKind.usbUac) return
+        _usbdacAutoProbePending = false
+        _mainHandler.postDelayed({ runCatching { _scheduleUsbdacAutoProbe() } }, 1_200L)
+    }
+
+    private fun _loadUsbdacProbe(model: String): String? =
+        runCatching {
+            _usbdacCapsStore().getString(UsbdacProbeCodec.PREFIX + model, null)
+        }.getOrNull()
+
+    private fun _saveUsbdacProbe(model: String, raw: String) {
+        runCatching {
+            _usbdacCapsStore().edit().putString(UsbdacProbeCodec.PREFIX + model, raw).apply()
+        }
+    }
+
+    private fun _usbdacProbeFor(model: String): UsbdacProbeRecord? {
+        if (model.isEmpty()) return null
+        _usbdacProbeRecord?.let { if (it.key == model) return it }
+        val loaded = UsbdacProbeCodec.decode(_loadUsbdacProbe(model)) ?: return null
+        if (loaded.key != model) return null
+        _usbdacProbeRecord = loaded
+        return loaded
+    }
+
+    private fun _writeUsbdacProbeFile(round: UsbdacAutoProber.Round) {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        val text = usbdacProbeReport(
+            round.record,
+            round.steps,
+            round.elapsedMs,
+            round.aborted,
+            stamp,
+        )
+        java.io.File(_context.filesDir, "usbdac-probe.txt").writeText(text)
+    }
+
+    private fun _awaitUsbdacCaps(timeoutMs: Long) {
+        if (_usbdacCaps != null) return
+        val key = _usbdacAttachedKey()
+        if (key.isEmpty()) return
+        _scheduleUsbdacCaps()
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (_usbdacCaps != null && key == _usbdacCapsKey) return
+            runCatching { Thread.sleep(15L) }
+        }
+    }
+
+    private fun _usbdacModelKey(): String =
+        runCatching { _usbdac.attached().firstOrNull() }.getOrNull()
+            ?.let { "${it.vendorId}:${it.productId}" }
+            .orEmpty()
+
+    private fun _usbdacCapsStore() =
+        _context.getSharedPreferences("usbdac-caps", android.content.Context.MODE_PRIVATE)
+
+    private fun _rememberUsbdacCaps(caps: dev.usbdac.DacCapabilities) {
+        val model = _usbdacModelKey()
+        if (model.isEmpty()) return
+        runCatching {
+            _usbdacCapsStore().edit().putString(
+                model,
+                "${caps.supportsNativeDsd}|${caps.nativeDsdBitRates.joinToString(",")}|" +
+                    "${caps.dopMaxDsdBitRate ?: 0}|${caps.pcmSampleRates.joinToString(",")}|" +
+                    "${caps.uacVersion.name}",
+            ).apply()
+        }
+    }
+
+    private fun _recalledUsbdacCaps(): dev.usbdac.DacCapabilities? {
+        val model = _usbdacModelKey()
+        if (model.isEmpty()) return null
+        val raw = runCatching { _usbdacCapsStore().getString(model, null) }.getOrNull()
+            ?: return null
+        val parts = raw.split("|")
+        if (parts.size < 5) return null
+        val rates = parts[1].split(",").mapNotNull { it.toIntOrNull() }.filter { it > 0 }
+        val pcm = parts[3].split(",").mapNotNull { it.toIntOrNull() }.filter { it > 0 }
+        val dopMax = parts[2].toIntOrNull()?.takeIf { it > 0 }
+        val version = when (parts[4]) {
+            dev.usbdac.UacVersion.V1.name -> dev.usbdac.UacVersion.V1
+            dev.usbdac.UacVersion.V3.name -> dev.usbdac.UacVersion.V3
+            dev.usbdac.UacVersion.UNKNOWN.name -> dev.usbdac.UacVersion.UNKNOWN
+            else -> dev.usbdac.UacVersion.V2
+        }
+        return dev.usbdac.DacCapabilities(
+            uacVersion = version,
+            linkSpeed = dev.usbdac.LinkSpeed.UNKNOWN,
+            altSettings = emptyList(),
+            pcmSampleRates = pcm,
+            pcmBitDepths = emptyList(),
+            channelCounts = emptyList(),
+            supportsPcm = pcm.isNotEmpty(),
+            supportsDop = dopMax != null,
+            dopMaxDsdBitRate = dopMax,
+            supportsNativeDsd = parts[0].toBoolean(),
+            nativeDsdBitRates = rates,
+            hasExplicitFeedback = false,
+            volume = null,
+            hasHardwareVolume = false,
+            hasMute = false,
+        )
+    }
+
+    private fun _ensureUsbdacDescriptor() {        val key = _usbdacAttachedKey()
+        if (key.isEmpty()) return
+        if (_usbdacDescriptor != null && key == _usbdacDescriptorKey) return
+        runCatching { _readUsbdacDescriptor() }
+    }
+
+    private fun _usbdacMeasuredProbe(): UsbdacProbeRecord? = _usbdacProbeFor(_usbdacModelKey())
+
+    private fun _usbdacFixedRate(): Int =
+        usbdacProbeFixedRate(_usbdacMeasuredProbe()).takeIf { it > 0 }
+            ?: _usbdacAlts.flatMap { it.rates }.distinct().singleOrNull()
+            ?: _usbdacCaps?.pcmSampleRates?.filter { it > 0 }?.distinct()?.singleOrNull()
+            ?: 0
+
+    private fun _usbdacMaxDepth(): Int =
+        usbdacProbeMaxDepth(_usbdacMeasuredProbe()).takeIf { it in 16..24 }
+            ?: (_usbdacAlts.map { it.validBits } + _usbdacCaps?.pcmBitDepths.orEmpty())
+                .filter { it in 16..24 }
+                .maxOrNull()
+            ?: _usbdacWireDepth.takeIf { it in 16..24 }
+            ?: 0
+
+    private fun _usbdacDsdCaps(): com.annieplayer.annie_music.kt.core.audio.dsd.UsbDacCaps? {
+        val key = _usbdacAttachedKey()
+        val probed = _usbdacCaps.takeIf { it != null && key.isNotEmpty() && key == _usbdacCapsKey }
+            ?: _recalledUsbdacCaps()
+        val probedRawRates = probed?.nativeDsdBitRates
+            .orEmpty()
+            .filter { it > 0 }
+            .map { it / com.annieplayer.annie_music.kt.core.audio.dsd.NATIVE_WORD_DIVISOR }
+            .toSet()
+        val fresh = key.isNotEmpty() && key == _usbdacDescriptorKey
+        val descriptor = _usbdacDescriptor.takeIf { fresh }
+        val measured = _usbdacProbeFor(_usbdacModelKey())
+        if (measured != null && measured.hasAnyHit) {
+            return usbdacCapsFromProbe(
+                record = measured,
+                fallbackPcmRates = (
+                    descriptor?.pcmRates.orEmpty() +
+                        probed?.pcmSampleRates.orEmpty()
+                    ).filter { it > 0 }.toSet(),
+                fallbackUacVersion = descriptor?.uacVersion
+                    ?: if (probed?.uacVersion == dev.usbdac.UacVersion.V1) 1 else 2,
+                fallbackHasRawAlt = descriptor?.rawAlt == true || probed?.supportsNativeDsd == true,
+                fallbackDopMaxBitRate = probed?.dopMaxDsdBitRate,
+            )
+        }
+        if (descriptor != null) {
+            return com.annieplayer.annie_music.kt.core.audio.dsd.UsbDacCaps(
+                pcmRates = (descriptor.pcmRates.takeIf { it.isNotEmpty() }
+                    ?: probed?.pcmSampleRates.orEmpty().filter { it > 0 })
+                    .toSet()
+                    .takeIf { it.isNotEmpty() },
+                hasRawAlt = descriptor.rawAlt || probed?.supportsNativeDsd == true,
+                rawRates = descriptor.rawWordRates.toSet() + probedRawRates,
+                uacVersion = descriptor.uacVersion,
+                dopMaxBitRate = probed?.dopMaxDsdBitRate,
+            )
+        }
+        val caps = probed ?: return null
+        return com.annieplayer.annie_music.kt.core.audio.dsd.UsbDacCaps(
+            pcmRates = caps.pcmSampleRates.filter { it > 0 }.toSet().takeIf { it.isNotEmpty() },
+            hasRawAlt = caps.supportsNativeDsd,
+            rawRates = probedRawRates,
+            uacVersion = if (caps.uacVersion == dev.usbdac.UacVersion.V1) 1 else 2,
+            dopMaxBitRate = caps.dopMaxDsdBitRate,
+        )
+    }
+
+    @Volatile
+    private var _usbdacWireRate: Int = 0
+
+    @Volatile
+    private var _usbdacWireDepth: Int = 0
+
+    private val _usbdacRejectedRates = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
+    private fun _usbdacLearnedRate(sourceRate: Int): Int =
+        if (sourceRate > 0 && _usbdacRejectedRates.contains(sourceRate)) _usbdacWireRate else 0
+
+    private fun _learnUsbdacWire(requested: Int, wireRate: Int, wireDepth: Int) {
+        if (wireDepth in 16..24) _usbdacWireDepth = wireDepth
+        if (requested <= 0 || wireRate <= 0 || wireRate == requested) return
+        _usbdacWireRate = wireRate
+        _usbdacRejectedRates.add(requested)
+        RuntimeLog.record("usbdac", "设备跑不了 $requested Hz，实际 $wireRate Hz/${wireDepth}bit")
+    }
+
+    private fun _forgetUsbdacDevice() {
+        _usbdacWireRate = 0
+        _usbdacWireDepth = 0
+        _usbdacRejectedRates.clear()
+        _usbdacCaps = null
+        _usbdacCapsKey = ""
+        _usbdacDescriptor = null
+        _usbdacDescriptorKey = ""
+        _usbdacAlts = emptyList()
+    }
+
+    private fun _usbdacRequestPermission() {
+        val device = runCatching { _usbdac.attached().firstOrNull() }.getOrNull() ?: return
+        if (runCatching { _usbdac.hasPermission(device) }.getOrDefault(false)) return
+        _usbdac.requestPermission(device) { granted ->
+            if (granted) {
+                _scheduleUsbdacDescriptor()
+                _scheduleUsbdacCaps()
+                _mainHandler.post {
+                    runCatching { _applyOutputPolicy(_lastAudioInfo) }
+                    runCatching { _reloadCurrentSource() }
+                }
+            }
+        }
+    }
+
+    private var _usbdacGeneration: Int = 0
+
+    @Volatile
+    private var _usbdacOpens: Int = 0
 
     @Volatile
     private var _usbdacHeld: Boolean = false
@@ -4236,6 +4637,7 @@ class MediaPlayerBackend(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _playWhenReady = _player?.playWhenReady == true
             _playWhenReadyAtMs = android.os.SystemClock.elapsedRealtime()
+            _consumeUsbdacAutoProbePending()
             if (_switchingSource && !_playWhenReady) return
             _emit(mapOf("isPlaying" to (_player?.playWhenReady == true)))
         }
@@ -4244,6 +4646,7 @@ class MediaPlayerBackend(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             _playWhenReady = playWhenReady
             _playWhenReadyAtMs = android.os.SystemClock.elapsedRealtime()
+            _consumeUsbdacAutoProbePending()
             if (_switchingSource && !playWhenReady) return
             _emit(mapOf("isPlaying" to playWhenReady))
         }

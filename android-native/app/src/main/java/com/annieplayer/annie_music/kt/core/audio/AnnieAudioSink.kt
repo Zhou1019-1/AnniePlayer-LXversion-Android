@@ -15,59 +15,11 @@ import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * **播放器的音频出口** —— Media3 的 `AudioSink` 唯一实现。
- *
- * 它只做三件事：**选后端**（[configure]）、把 Media3 的 setter 转给当前后端、
- * 把后端的状态转回 Media3。写路径、时钟、静音、结束判定全在 [OutputPort] 的实现里：
- *
- * | 后端 | 实现 | 位置/时钟 |
- * |---|---|---|
- * | USB 直连（libusb UAC2） | [ExclusiveOutput] | 我方环形缓冲 + `framesRead` |
- * | AAudio 独占（Oboe） | [ExclusiveOutput] | 同上（HAL 回调拉模式） |
- * | 系统混音（AudioTrack） | [SystemOutput] | `DefaultAudioSink` 自己的 tracker |
- *
- * 命名说明：以前叫 `AaudioSink`，但它管的是三条通路，不只是 AAudio —— 那个名字让
- * "系统通路在别处"成了默认假设，于是每个方法开头都要写一遍 `systemSink?.let { ...; return }`，
- * 写路径与时钟各有两份。现在只剩 [port] 一个入口。
- *
- * ## 绝不中途切换后端
- *
- * 后端在 `configure()` 里一次选定，整首不换。运行中失败（设备被抢 / 拔出）不走"偷偷切到
- * 系统混音"：[onEngineFailure] 通知上游重建音源，那时该率已被标记不可独占，
- * 下一次 `configure()` 自然会选中系统后端。
- *
- * ## raw DSD 不许落到系统通路
- *
- * DoP / Native 送的是帧，`DefaultAudioSink` 内部 24bit → float 的处理器会把 0x05/0xFA
- * 帧标记除成 ~1e-7 的直流，DAC 再也认不出合法序列。所以独占开不出来时
- * [ExclusiveOutput] 直接给 [ExclusiveOpenResult.ForceFail]，这里不回退、只上报失败。
- */
 @OptIn(UnstableApi::class)
 internal class AnnieAudioSink(
-    /** 系统播放通路（`DefaultAudioSink`），**每次 configure 现场新建** */
     private val systemSinkFactory: () -> AudioSink,
-    /** 现在该不该试独占（透明模式才试） */
-    exclusiveWanted: () -> Boolean = { true },
-    /** 独占中途失败 → 播放层重建音源 */
-    onEngineFailure: (String, String) -> Unit = { _, _ -> },
-    /** 这一首选哪个直出内核；null 也退到 AAudio */
-    engineSelector: () -> PcmEngine? = { OboeEngine },
-    /** 已经开着的引擎还算不算数（通路没被切走） */
-    engineStillValid: () -> Boolean = { false },
-    /** 实际生效通路 / 降级原因 / 端点位深 */
     onRouting: (SinkKind, DowngradeNotice?, Int) -> Unit = { _, _, _ -> },
-    /** USB 走不成的原因 */
-    private val usbUnavailable: () -> DowngradeReason = { DowngradeReason.UsbOpenFailed },
-    private val usbExclusiveIntent: () -> Boolean = { false },
-    /** 这一次 configure 要什么 */
     private val request: () -> OutputRequest = { OutputRequest.Conservative },
-    private val outputDeviceId: () -> Int = { 0 },
-    /** 独占通路的线性增益 */
-    private val exclusiveGain: () -> Float = { 1f },
-    /** 上游此刻想不想播 */
-    private val playIntent: () -> Boolean = { true },
-    private val playIntentAt: () -> Long = { 0L },
     /**
      * DAP 内置 DAC 直通。
      *
@@ -93,6 +45,8 @@ internal class AnnieAudioSink(
     private val rawUnroutable: () -> Unit = {},
 
     private val usbdacDirect: (Format) -> UsbdacOpen = { UsbdacOpen.NotApplicable },
+
+    private val usbdacOnly: () -> Boolean = { true },
 ) : AudioSink {
 
     private var listener: AudioSink.Listener? = null
@@ -122,13 +76,11 @@ internal class AnnieAudioSink(
      */
     private class Backend(
         val port: OutputPort,
-        /** 需要转发 Media3 setter 时的系统 sink；独占 / 直出为 null */
         val systemSink: AudioSink? = null,
-        /** 是不是内置 DAC 直通 —— `releaseDap()` 要认这个 */
         val isDap: Boolean = false,
-        /** configure 换后端时收旧后端（系统通路是 `reset`，直出是 `release`） */
+        val isUsbdac: Boolean = false,
+        val raw: Boolean = false,
         val onReconfigure: () -> Unit = {},
-        /** `AudioSink.release()` 时收 */
         val onDispose: () -> Unit = {},
     )
 
@@ -176,22 +128,6 @@ internal class AnnieAudioSink(
     /** 构造参数转成字段：`onRouting` 没有 `val`，方法体里直接用不了 */
     private val routingReporter: (SinkKind, DowngradeNotice?, Int) -> Unit = onRouting
 
-    private val exclusive = ExclusiveOutput(
-        exclusiveWanted = exclusiveWanted,
-        onEngineFailure = onEngineFailure,
-        engineSelector = engineSelector,
-        engineStillValid = engineStillValid,
-        onRouting = onRouting,
-        usbUnavailable = usbUnavailable,
-        usbExclusiveIntent = usbExclusiveIntent,
-        request = request,
-        outputDeviceId = outputDeviceId,
-        exclusiveGain = exclusiveGain,
-        playIntent = playIntent,
-        playIntentAt = playIntentAt,
-        listenerProvider = { listener },
-    )
-
     // ── 先记账的 setter（configure 时重放给系统 sink）──
     private var playbackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
     private var skipSilence = false
@@ -209,13 +145,6 @@ internal class AnnieAudioSink(
     private fun markOutlet(alive: Boolean) {
         outletAlive = alive
     }
-
-    /** 这一首的**源**位深（由 `PcmAudioSink` 在处理器链之前读出来），开流时用来挑 alt */
-    var wireBitsHint: Int
-        get() = exclusive.wireBitsHint
-        set(value) {
-            exclusive.wireBitsHint = value
-        }
 
     // ── AudioSink ──
 
@@ -253,6 +182,13 @@ internal class AnnieAudioSink(
         systemSink?.getFormatOffloadSupport(format) ?: AudioOffloadSupport.DEFAULT_UNSUPPORTED
 
     override fun configure(format: Format, bufferSize: Int, outputChannels: IntArray?) {
+        val startedAt = System.nanoTime()
+        fun elapsedMs(): Long = (System.nanoTime() - startedAt) / 1_000_000L
+        dapTrace("C") {
+            "enter rate=${format.sampleRate}/${format.pcmEncoding}/${format.channelCount} " +
+                "last=${lastFormat?.sampleRate}/${lastFormat?.pcmEncoding} " +
+                "backend=${backend?.port?.path?.key}"
+        }
         // 诊断计数：一首歌里 `configure` 被调几次。每调一次系统后端就会重建 AudioTrack，
         // 位置追踪器随之复位 —— 调换次数就是"时间轴被冻住几次"的上界。
         configureCount++
@@ -264,7 +200,25 @@ internal class AnnieAudioSink(
                 androidx.media3.common.util.Util.getPcmFrameSize(format.pcmEncoding, format.channelCount)
             }.getOrDefault(0),
         )
-        // 先收干净上一首的后端（**单点**：这里收完，下面只做一次赋值）
+        val req = sinkRequest(format)
+        val chain = resolveSinkChain(req)
+        val carried = backend
+        if (carried != null &&
+            carried.isUsbdac &&
+            carried.raw == req.rawFrames &&
+            carried.port.isHealthy() &&
+            chain.contains(SinkKind.usbUac) &&
+            samePcmSpec(lastFormat, format)
+        ) {
+            lastFormat = format
+            bufferSizeHint = bufferSize
+            outputChannelsHint = outputChannels
+            runCatching { carried.port.flush(playRequested) }
+            if (playRequested) runCatching { carried.port.play() }
+            routingReporter(carried.port.path, null, usbdacBitDepth(format.pcmEncoding) ?: 0)
+            dapTrace("C") { "reuse took=${elapsedMs()}ms" }
+            return
+        }
         backend?.let { prev ->
             if (prev.isDap) {
                 // 直出流的收尾既有 join（`SelfPacedWriter.stop`，上限 250 ms）又有 native 析构。
@@ -278,8 +232,23 @@ internal class AnnieAudioSink(
         }
         backend = null
 
-        val req = sinkRequest(format)
-        val chain = resolveSinkChain(req)
+        if (carried != null && carried.isUsbdac) {
+            runCatching {
+                val why = when {
+                    carried.raw != req.rawFrames -> "raw"
+                    !runCatching { carried.port.isHealthy() }.getOrDefault(false) -> "unhealthy"
+                    !chain.contains(SinkKind.usbUac) -> "chain"
+                    !samePcmSpec(lastFormat, format) -> "spec"
+                    else -> "reuse"
+                }
+                dapTrace("C") {
+                    "reuse-skip why=$why cur=${format.sampleRate}/${format.pcmEncoding}/${format.channelCount}" +
+                        " last=${lastFormat?.sampleRate}/${lastFormat?.pcmEncoding} reqRaw=${req.rawFrames}" +
+                        " chain=$chain"
+                }
+            }
+        }
+
         var usbdacFailure: UsbdacOpen.Failed? = null
         if (chain.contains(SinkKind.usbUac)) {
             val attempt = runCatching { usbdacDirect(format) }
@@ -289,11 +258,21 @@ internal class AnnieAudioSink(
                     val libraryPort = attempt.port
                     backendSlot = Backend(
                         port = libraryPort,
+                        isUsbdac = true,
+                        raw = req.rawFrames,
                         onReconfigure = { runCatching { libraryPort.release() } },
                         onDispose = { runCatching { libraryPort.release() } },
                     )
+                    lastFormat = format
+                    bufferSizeHint = bufferSize
+                    outputChannelsHint = outputChannels
                     routingReporter(libraryPort.path, null, usbdacBitDepth(format.pcmEncoding) ?: 0)
-                    runCatching { libraryPort.play() }
+                    if (playRequested) {
+                        runCatching { libraryPort.play() }
+                    } else {
+                        runCatching { libraryPort.pause() }
+                    }
+                    dapTrace("C") { "usbdac open took=${elapsedMs()}ms" }
                     return
                 }
 
@@ -305,60 +284,58 @@ internal class AnnieAudioSink(
                 UsbdacOpen.NotApplicable -> Unit
             }
         }
-        val wantExclusive = chain.contains(SinkKind.usbUac) || chain.contains(SinkKind.oboe)
-        if (wantExclusive) {
-            when (exclusive.configure(format)) {
-                ExclusiveOpenResult.Opened -> {
-                    backendSlot = Backend(port = exclusive)
-                    usbdacFailure?.let { failed ->
-                        routingReporter(
-                            SinkKind.usbUac,
-                            DowngradeNotice(
-                                wanted = SinkKind.usbUac,
-                                actual = SinkKind.usbUac,
-                                reason = DowngradeReason.UsbdacUnavailable,
-                                detail = failed.reasonLine,
-                            ),
-                            usbdacBitDepth(format.pcmEncoding) ?: 0,
-                        )
-                    }
-                    return
-                }
-
-                ExclusiveOpenResult.ForceFail -> {
-                    backendSlot = null
-                    return
-                }
-
-                ExclusiveOpenResult.FallbackAllowed -> Unit
-            }
-        }
 
         val wantDsd = chain.contains(SinkKind.dsdDirect)
-        val dap = if (wantDsd) dapOpener(format) else null
-        val dapOpened = dap != null && dap.open()
+        val dap = if (wantDsd) dapOpener(format)?.takeIf { it.open() } else null
         dapTrace("C") {
             "wanted=$wantDsd rate=${format.sampleRate} enc=${format.pcmEncoding} " +
-                "ch=${format.channelCount} raw=${req.rawFrames} chain=$chain dapOpen=$dapOpened " +
+                "ch=${format.channelCount} raw=${req.rawFrames} chain=$chain dapOpen=${dap != null} " +
                 "note=${com.annieplayer.annie_music.kt.core.audio.dap.NativeDapDac.lastOpenNote}"
         }
-        if (dapOpened) {
-            val opened = dap!!
+        if (dap != null) {
             backendSlot = Backend(
-                port = opened,
+                port = dap,
                 isDap = true,
-                onReconfigure = { runCatching { opened.release() } },
-                onDispose = { runCatching { opened.release() } },
+                onReconfigure = { runCatching { dap.release() } },
+                onDispose = { runCatching { dap.release() } },
             )
-            routingReporter(SinkKind.dsdDirect, null, opened.depthBits)
-            if (playRequested) dapControl.submit("configure-kick") { runCatching { opened.play() } }
+            routingReporter(SinkKind.dsdDirect, null, dap.depthBits)
+            if (playRequested) dapControl.submit("configure-kick") { runCatching { dap.play() } }
             return
         }
 
         if (chain.contains(SinkKind.audioTrack)) {
             buildSystemSink(format, bufferSize, outputChannels)
             if (playRequested) systemSink?.play()
-            exclusive.publishSystemFallback()
+            val notice = when {
+                !req.usbExclusive -> null
+                usbdacFailure?.transient == true -> null
+                usbdacFailure?.reason == DowngradeReason.UsbNoPermission -> null
+                usbdacFailure != null -> DowngradeNotice(
+                    wanted = SinkKind.usbUac,
+                    actual = SinkKind.audioTrack,
+                    reason = usbdacFailure.reason,
+                    detail = usbdacFailure.reasonLine,
+                )
+                req.route == AudioRoute.bluetooth -> DowngradeNotice(
+                    wanted = SinkKind.usbUac,
+                    actual = SinkKind.audioTrack,
+                    reason = DowngradeReason.BluetoothTakesOver,
+                    detail = "USB 独占已开启，但当前走的是蓝牙",
+                )
+                else -> DowngradeNotice(
+                    wanted = SinkKind.usbUac,
+                    actual = SinkKind.audioTrack,
+                    reason = DowngradeReason.UsbNoDevice,
+                    detail = "USB 独占已开启，但没有可用的 USB 音频设备",
+                )
+            }
+            routingReporter(
+                SinkKind.audioTrack,
+                notice,
+                usbdacBitDepth(format.pcmEncoding) ?: 0,
+            )
+            dapTrace("C") { "system took=${elapsedMs()}ms notice=${notice?.reason?.name}" }
             return
         }
 
@@ -421,6 +398,7 @@ internal class AnnieAudioSink(
      */
     override fun play() {
         playRequested = true
+        dapTrace("P") { "Media3 play() port=${backend?.port?.path?.key}" }
         val b = backend
         if (b != null && b.isDap) {
             dapControl.submit("play") { runCatching { b.port.play() } }
@@ -494,6 +472,13 @@ internal class AnnieAudioSink(
                 buildSystemSink(fmt, bufferSizeHint, outputChannelsHint)
             }
         }
+        val live = backend
+        if (live == null) {
+            val fmt = lastFormat
+            if (fmt != null && !request().rawFrames) {
+                buildSystemSink(fmt, bufferSizeHint, outputChannelsHint)
+            }
+        }
         // 按 `position` 的**增量**累计交付量，再交给后端（后端会吃掉 buffer 的 position）。
         // 不能用 `remaining()`：写不进时 Media3 会用同一个 buffer 反复重试，每次重试都会多算一整块。
         val before = buffer.position()
@@ -521,6 +506,9 @@ internal class AnnieAudioSink(
     override fun isEnded(): Boolean = port?.isEnded() ?: true
 
     override fun hasPendingData(): Boolean = port?.hasPendingData() ?: false
+
+    val pendingAudioUs: Long
+        get() = (port as? UsbdacPort)?.pendingUs() ?: 0L
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val us = port?.positionUs(sourceEnded) ?: return AudioSink.CURRENT_POSITION_NOT_SET
@@ -641,9 +629,6 @@ internal class AnnieAudioSink(
         }
     }
 
-    /** 仅供诊断：当前生效通路的位深（0 = 未知） */
-    val endpointDepth: Int get() = exclusive.endpointDepth
-
     internal companion object {
         /** 进程内 `configure` 累计次数（诊断"时间轴反复复位"用） */
         @Volatile
@@ -739,10 +724,21 @@ internal class AnnieAudioSink(
             deliveredUs += bytes.toLong() * 1_000_000L / (fb.toLong() * rate.toLong())
         }
     }
-
-    /** 独占通路里还有多少微秒没播出去（给界面判断"是否已进尾段"用；系统通路恒 0） */
-    val pendingAudioUs: Long get() = if (port === exclusive) exclusive.pendingUs() else 0L
 }
+
+/**
+ * 两次 `configure` 要的东西是不是**同一规格**。
+ *
+ * 不能拿 `Format` 直接判等：Media3 传给 sink 的是**曲目格式**，同一个无損文件夹里两首歌
+ * 的 `id` / 标题 / 封面都不同，整对象比对几乎永远不等 —— 于是"同规格切歌复用端口"
+ * 一次都不会触发，切歌又把 USB 会话重建一遍。
+ */
+internal fun samePcmSpec(a: Format?, b: Format): Boolean =
+    a != null &&
+        a.sampleRate == b.sampleRate &&
+        a.channelCount == b.channelCount &&
+        a.pcmEncoding == b.pcmEncoding &&
+        a.sampleMimeType == b.sampleMimeType
 
 /**
  * 内置 DAC 直通流的控制调用执行器：**每次调用一条独立线程，绝不阻塞渲染线程**。

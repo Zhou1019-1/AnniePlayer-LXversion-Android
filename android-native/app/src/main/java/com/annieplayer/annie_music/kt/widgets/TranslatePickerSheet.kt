@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -26,10 +25,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.core.util.lyricLangLabel
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -60,7 +61,7 @@ fun TranslatePickerSheet(
     avoidMiniPlayer: Boolean = false,
     miniPlayerVisible: Boolean = false,
 ) {
-    BackHandler(enabled = visible) { onCancel() }
+    OverlayShell(visible = visible, title = "翻译语言", onBack = onCancel)
 
     val fade by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -68,7 +69,7 @@ fun TranslatePickerSheet(
         label = "translatePickerFade",
     )
 
-    val reserve = if (avoidMiniPlayer && miniPlayerVisible) AppSize.miniPlayerReserve else 0.dp
+    val reserve = if (avoidMiniPlayer && miniPlayerVisible) AdaptiveLayout.miniPlayerReserve() else 0.dp
     val bottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
 
     // 【关键 · 全屏浮层不得吃掉下层点击】
@@ -86,16 +87,7 @@ fun TranslatePickerSheet(
         // 必须显式选一门语言或点「不写入翻译」才算作答：点遮罩/误触就当作答会让下载
         // 带着「不写入翻译」直接跑掉，表现为「没选就开始下载了」。
         // 隐藏时整条 clickable 都不挂 → 不吃触摸也不挡下层。
-        val scrimInteraction = remember { MutableInteractionSource() }
-        val scrimClickModifier = if (visible) {
-            Modifier.clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = { },
-            )
-        } else {
-            Modifier
-        }
+        val scrimClickModifier = if (visible) Modifier.swallowTouches().blockTouches() else Modifier
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -105,22 +97,9 @@ fun TranslatePickerSheet(
 
         // ── 底部面板 ──
         Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            val panelInteraction = remember { MutableInteractionSource() }
-            // 吞掉面板内的点击，避免穿透到遮罩触发取消；隐藏时整条 clickable 都不挂，
-            // 否则会在屏幕底部留下一片隐形热区。
-            val panelClickModifier = if (visible) {
-                Modifier.clickable(
-                    interactionSource = panelInteraction,
-                    indication = null,
-                    onClick = { },
-                )
-            } else {
-                Modifier
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(panelClickModifier)
                     .background(
                         color = AppColors.surface,
                         shape = RoundedCornerShape(topStart = AppRadius.r20, topEnd = AppRadius.r20),
@@ -175,6 +154,7 @@ fun TranslatePickerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(AppColors.whiteA05, RoundedCornerShape(AppRadius.card))
+                        .a11yRowLabel("不写入翻译")
                         .clickable(
                             enabled = visible,
                             interactionSource = cancelInteraction,
@@ -204,6 +184,7 @@ private fun TranslatePickerOptionRow(lang: String, enabled: Boolean, onTap: () -
         modifier = Modifier
             .fillMaxWidth()
             .background(AppColors.whiteA03, RoundedCornerShape(AppRadius.card))
+            .a11yRowLabel(lyricLangLabel(lang))
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,

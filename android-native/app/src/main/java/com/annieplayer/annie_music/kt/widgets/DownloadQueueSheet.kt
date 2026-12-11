@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -43,6 +42,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -51,6 +53,7 @@ import coil.compose.AsyncImage
 import com.annieplayer.annie_music.kt.data.model.DownloadStatus
 import com.annieplayer.annie_music.kt.data.model.DownloadTask
 import com.annieplayer.annie_music.kt.ui.theme.AppBorder
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -93,7 +96,7 @@ fun DownloadQueueSheet(
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "下载任务", onBack = onClose)
 
     var tab by remember { mutableStateOf(DownloadQueueTab.Downloading) }
 
@@ -129,12 +132,7 @@ fun DownloadQueueSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -144,10 +142,6 @@ fun DownloadQueueSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                // 面板必须自己**吃掉点击**：本面板是全屏的，而 Modifier.background 不参与命中测试，
-                // 一旦不吃事件，点面板空白处就会穿透到后面整屏遮罩的 onClose → 表现为「一碰就返回」。
-                // 关页只走系统返回手势（BackHandler）或标题栏关闭按钮。
-                .clickableNoRipple { }
                 // 全屏页：顶/底 inset 都自己补（宿主已不再统一内缩）→ 列表底部不会被手势条压住
                 .systemBarsPadding(),
         ) {
@@ -159,7 +153,7 @@ fun DownloadQueueSheet(
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     // 底部留白避开迷你播放条（~92dp → token 100）
-                    contentPadding = PaddingValues(bottom = AppSpacing.sheetBottomInset),
+                    contentPadding = PaddingValues(bottom = AdaptiveLayout.sheetBottomInset()),
                 ) {
                     items(items = data, key = { it.songId }) { item ->
                         DownloadQueueTaskItem(
@@ -230,7 +224,7 @@ private fun DownloadQueueTabButton(
     Box(
         modifier = modifier
             .background(if (active) AppColors.primaryA15 else Color.Transparent, RoundedCornerShape(AppRadius.r8))
-            .clickableNoRipple(onTap)
+            .selectableSegment(label = label, isSelected = active, onClick = onTap)
             .padding(vertical = AppSpacing.sp8),
         contentAlignment = Alignment.Center,
     ) {
@@ -314,24 +308,40 @@ private fun DownloadQueueTaskItem(
             }
         }
         Spacer(modifier = Modifier.width(AppSpacing.sp12))
-        DownloadQueueTaskInfo(item = item, isPaused = isPaused, modifier = Modifier.weight(1f))
+        DownloadQueueTaskInfo(
+            item = item,
+            isPaused = isPaused,
+            modifier = Modifier
+                .weight(1f)
+                .semantics {
+                    contentDescription = downloadRowLabel(
+                        title = item.title,
+                        artist = item.artist,
+                        quality = item.quality.label,
+                        status = item.status,
+                        progressPercent = item.progress.roundToInt(),
+                    )
+                },
+        )
         Spacer(modifier = Modifier.width(AppSpacing.sp8))
-        DownloadQueueStatus(status = item.status)
+        Box(modifier = Modifier.clearAndSetSemantics { }) {
+            DownloadQueueStatus(status = item.status)
+        }
 
         if (isPaused) {
-            DownloadQueueIconButton(Icons.Default.Close, AppColors.danger, AppIconSize.icon16, onCancel)
+            DownloadQueueIconButton(Icons.Default.Close, AppColors.danger, AppIconSize.icon16, "取消下载", onCancel)
         } else if (isActive) {
             Box(
                 modifier = Modifier
                     .clickableNoRipple(onPause)
+                    .semantics { contentDescription = "暂停下载" }
                     .padding(AppSpacing.sp4),
             ) {
                 PauseIcon(modifier = Modifier.size(AppIconSize.icon16), tint = AppColors.warning)
             }
-            DownloadQueueIconButton(Icons.Default.Close, AppColors.danger, AppIconSize.icon16, onCancel)
+            DownloadQueueIconButton(Icons.Default.Close, AppColors.danger, AppIconSize.icon16, "取消下载", onCancel)
         } else if (item.status == DownloadStatus.error) {
-            // 失败态用 14dp（对齐 Dart），其余按钮 16dp
-            DownloadQueueIconButton(Icons.Default.Close, AppColors.textDisabled, 14.dp, onRemove)
+            DownloadQueueIconButton(Icons.Default.Close, AppColors.textDisabled, 14.dp, "移除任务", onRemove)
         }
     }
 }
@@ -342,6 +352,7 @@ private fun DownloadQueueTaskInfo(item: DownloadTask, isPaused: Boolean, modifie
     Column(modifier = modifier) {
         Text(
             text = item.title,
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textPrimary,
             fontSize = AppFontSize.base,
             fontWeight = FontWeight.SemiBold,
@@ -351,6 +362,7 @@ private fun DownloadQueueTaskInfo(item: DownloadTask, isPaused: Boolean, modifie
         Spacer(modifier = Modifier.height(AppSpacing.sp1))
         Text(
             text = item.artist,
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textTertiary,
             fontSize = AppFontSize.sm,
             maxLines = 1,
@@ -359,6 +371,7 @@ private fun DownloadQueueTaskInfo(item: DownloadTask, isPaused: Boolean, modifie
         Spacer(modifier = Modifier.height(AppSpacing.sp2))
         Text(
             text = item.quality.label,
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textDisabled,
             fontSize = AppFontSize.xs,
         )
@@ -384,6 +397,7 @@ private fun DownloadQueueTaskInfo(item: DownloadTask, isPaused: Boolean, modifie
                 Spacer(modifier = Modifier.width(AppSpacing.sp8))
                 Text(
                     text = "${item.progress.roundToInt()}%",
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = AppColors.white30,
                     fontSize = AppFontSize.xs,
                 )
@@ -391,6 +405,31 @@ private fun DownloadQueueTaskInfo(item: DownloadTask, isPaused: Boolean, modifie
         }
     }
 }
+
+internal fun downloadStatusSpoken(status: DownloadStatus): String = when (status) {
+    DownloadStatus.pending -> "等待中"
+    DownloadStatus.downloading -> "下载中"
+    DownloadStatus.completed -> "已下载"
+    DownloadStatus.paused -> "已暂停"
+    DownloadStatus.error -> "下载失败"
+    DownloadStatus.cancelled -> "已取消"
+}
+
+internal fun downloadRowLabel(
+    title: String,
+    artist: String,
+    quality: String,
+    status: DownloadStatus,
+    progressPercent: Int,
+): String = buildList {
+    add(downloadStatusSpoken(status))
+    add("歌曲标题 ${title.ifBlank { "未知" }}")
+    if (artist.isNotBlank()) add("歌手 $artist")
+    if (quality.isNotBlank()) add(quality)
+    if (status == DownloadStatus.downloading || status == DownloadStatus.paused) {
+        add("已下载 ${progressPercent.coerceIn(0, 100)}%")
+    }
+}.joinToString("，")
 
 /** 状态区（对齐 Dart `_status`）。 */
 @Composable
@@ -470,11 +509,13 @@ private fun DownloadQueueIconButton(
     icon: ImageVector,
     tint: Color,
     iconSize: Dp,
+    label: String,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .clickableNoRipple(onClick)
+            .semantics { contentDescription = label }
             .padding(AppSpacing.sp4),
     ) {
         Icon(

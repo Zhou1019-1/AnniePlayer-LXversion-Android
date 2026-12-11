@@ -1,6 +1,7 @@
 package com.annieplayer.annie_music.kt.features.settings
 
 import androidx.compose.foundation.clickable
+import com.annieplayer.annie_music.kt.ui.theme.logicalSize
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,7 +67,7 @@ fun DiagnosticsSheet(
         val entries = remember(visible, reload) {
             if (visible) RuntimeLog.snapshot() else emptyList()
         }
-        val screenH = LocalConfiguration.current.screenHeightDp.dp
+        val screenH = logicalSize().height
         val cap = (screenH * 0.6f - 130.dp).coerceAtLeast(200.dp)
         val scroll = rememberScrollState()
         val scope = rememberCoroutineScope()
