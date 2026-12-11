@@ -2,6 +2,7 @@ package com.annieplayer.annie_music.kt.core.audio.umcrypto
 
 import android.util.Log
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -53,18 +54,27 @@ object UmCrypto {
         return runCatching { impl.probe(head, tail, total) }.getOrNull()
     }
 
-    internal fun open(descriptor: UmCryptoDescriptor, ekey: String?): UmCryptoHandle? {
-        val impl = selfTest ?: return null
+    internal class OpenOutcome(val handle: UmCryptoHandle?, val reason: String?)
+
+    internal fun open(descriptor: UmCryptoDescriptor, ekey: String?): UmCryptoHandle? =
+        openOrReason(descriptor, ekey).handle
+
+    internal fun openOrReason(descriptor: UmCryptoDescriptor, ekey: String?): OpenOutcome {
+        val impl = selfTest ?: return OpenOutcome(null, "解密组件未加载")
         val raw = runCatching { impl.open(descriptor.rawJson, ekey ?: descriptor.embeddedEkey) }
-            .getOrNull() ?: return null
-        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-        val handle = obj["handle"]?.jsonPrimitive?.longOrNull ?: run {
-            val reason = obj["error"]?.jsonPrimitive?.toString().orEmpty()
+            .getOrNull() ?: return OpenOutcome(null, "解密组件调用失败")
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: return OpenOutcome(null, "解密组件返回了无法解析的结果")
+        val handle = obj["handle"]?.jsonPrimitive?.longOrNull
+        if (handle == null || handle == 0L) {
+            val reason = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "ekey 无法解析" }
             Log.w(TAG, "open failed: $reason")
-            return null
+            return OpenOutcome(null, reason)
         }
-        if (handle == 0L) return null
-        return UmCryptoHandle(handle, UmCryptoFormat.of(descriptor.formatId) ?: UmCryptoFormat.Qmc)
+        return OpenOutcome(
+            UmCryptoHandle(handle, UmCryptoFormat.of(descriptor.formatId) ?: UmCryptoFormat.Qmc),
+            null,
+        )
     }
 
     private external fun nativeProbe(head: ByteArray, tail: ByteArray, total: Long): String

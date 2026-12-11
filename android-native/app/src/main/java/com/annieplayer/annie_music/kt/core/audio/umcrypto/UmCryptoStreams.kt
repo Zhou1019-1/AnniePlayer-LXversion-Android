@@ -23,8 +23,16 @@ object UmCryptoStreams {
     fun wrap(url: String, input: InputStream, total: Long, userAgent: String? = null): Wrapped {
         val probe = UmCryptoSniffer.sniff(url, userAgent)
             ?: return Wrapped(input, total, null, null)
-        val handle = UmCrypto.open(probe, UmCryptoKeys.get(url))
-            ?: throw IOException("加密音频无法解密（${probe.formatId}）：缺少 ekey 或格式未支持")
+        val ekey = UmCryptoKeys.get(url)
+        val outcome = UmCrypto.openOrReason(probe, ekey)
+        val handle = outcome.handle ?: throw IOException(
+            UmCryptoFailure.message(
+                descriptor = probe,
+                hasEkey = !ekey.isNullOrBlank(),
+                nativeAvailable = UmCrypto.available,
+                reason = outcome.reason,
+            ),
+        )
         val limit = if (probe.plainLen >= 0) {
             probe.plainLen
         } else {

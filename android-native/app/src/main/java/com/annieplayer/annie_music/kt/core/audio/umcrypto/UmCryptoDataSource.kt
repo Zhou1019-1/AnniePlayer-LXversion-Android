@@ -37,8 +37,15 @@ class UmCryptoDataSource(
             plainLength = opened
             return opened
         }
-        val crypto = UmCrypto.open(probe, UmCryptoKeys.get(url))
-            ?: throw IOException("加密音频无法解密（${probe.formatId}）：缺少 ekey 或格式未支持")
+        val outcome = UmCrypto.openOrReason(probe, UmCryptoKeys.get(url))
+        val crypto = outcome.handle ?: throw IOException(
+            UmCryptoFailure.message(
+                descriptor = probe,
+                hasEkey = !UmCryptoKeys.get(url).isNullOrBlank(),
+                nativeAvailable = UmCrypto.available,
+                reason = outcome.reason,
+            ),
+        )
         handle = crypto
         plainLength = if (probe.plainLen >= 0) probe.plainLen else C.LENGTH_UNSET.toLong()
         val requested = dataSpec.length
