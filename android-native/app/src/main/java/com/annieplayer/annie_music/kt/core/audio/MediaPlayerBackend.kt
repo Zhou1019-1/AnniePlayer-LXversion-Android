@@ -246,6 +246,8 @@ class MediaPlayerBackend(
     private var _cachedSourceFactory: DefaultMediaSourceFactory? = null
     private var _plainSourceFactory: DefaultMediaSourceFactory? = null
 
+    private var _upstream: DataSource.Factory? = null
+
     /**
      * 整首缓存任务。换歌即取消 —— 否则「听到一半切走」时旧任务还在拉剩下的几十 MB，
      * 新歌的首包会被挤到超时（与 KKBOX 会话的前后台规则同一个理由）。
@@ -471,7 +473,13 @@ class MediaPlayerBackend(
             // 用 DefaultHttpDataSource 每次都要重开 TLS；走 globalOkHttp 直接复用连接。
             val httpFactory = OkHttpDataSource.Factory(globalOkHttp)
                 .setUserAgent(_userAgent)
-            val upstream: DataSource.Factory = DefaultDataSource.Factory(_context, httpFactory)
+            val baseUpstream: DataSource.Factory = DefaultDataSource.Factory(_context, httpFactory)
+            val upstream: DataSource.Factory =
+                com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoDataSource.Factory(
+                    baseUpstream,
+                    _userAgent,
+                )
+            _upstream = upstream
             val cacheFactory = CacheDataSource.Factory()
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(upstream)
@@ -965,7 +973,13 @@ class MediaPlayerBackend(
         if (AnnieAudioHolder.cachedSourceFactory == null) {
             val httpFactory = OkHttpDataSource.Factory(globalOkHttp)
                 .setUserAgent(_userAgent)
-            val upstream: DataSource.Factory = DefaultDataSource.Factory(_context, httpFactory)
+            val baseUpstream: DataSource.Factory = DefaultDataSource.Factory(_context, httpFactory)
+            val upstream: DataSource.Factory =
+                com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoDataSource.Factory(
+                    baseUpstream,
+                    _userAgent,
+                )
+            _upstream = upstream
             AnnieAudioHolder.cachedSourceFactory = DefaultMediaSourceFactory(
                 CacheDataSource.Factory()
                     .setCache(_cache ?: sharedCache(_context))
@@ -1771,7 +1785,7 @@ class MediaPlayerBackend(
     /** 稳定缓存 key：`平台:id:音质`（与直链无关，插件/内置、换链重解析都命中同一份） */
     private fun _cacheKeyOf(item: Map<String, String>): String =
         "${item["platform"].orEmpty()}:${item["id"].orEmpty()}:" +
-            effectivePlayQualityOf(item).value
+            effectivePlayQualityOf(item).value + ":u1"
     /**
      * 整首已在本地时，返回一个**不联网**的占位 URI（并登记到该缓存 key）。
      *
@@ -1838,8 +1852,13 @@ class MediaPlayerBackend(
         val spec = DataSpec(Uri.parse(url))
         _fullCacheJob = _scope.launch(Dispatchers.IO) {
             runCatching {
-                val httpFactory = OkHttpDataSource.Factory(globalOkHttp).setUserAgent(_userAgent)
-                val upstream: DataSource.Factory = DefaultDataSource.Factory(_context, httpFactory)
+                val upstream: DataSource.Factory = _upstream ?: run {
+                    val httpFactory = OkHttpDataSource.Factory(globalOkHttp).setUserAgent(_userAgent)
+                    com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoDataSource.Factory(
+                        DefaultDataSource.Factory(_context, httpFactory),
+                        _userAgent,
+                    ).also { _upstream = it }
+                }
                 // `CacheWriter` 只接受 CacheDataSource（不是裸 DataSource + Cache）：
                 // 它要靠 CacheDataSource 自己的 key 工厂与「已缓存区间跳过」逻辑。
                 // **不带 `FLAG_IGNORE_CACHE_ON_ERROR`**：那个 flag 的语义是「缓存出错就绕过缓存」，
@@ -4439,7 +4458,13 @@ class MediaPlayerBackend(
             file = File.createTempFile("probe_", ".bin", _context.cacheDir)
             client.newCall(req).execute().use { resp ->
                 val body = resp.body ?: return@withContext null
-                body.byteStream().use { input ->
+                val wrapped = com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoStreams.wrap(
+                    url,
+                    body.byteStream(),
+                    body.contentLength(),
+                    _userAgent,
+                )
+                wrapped.stream.use { input ->
                     file.outputStream().use { out ->
                         val buf = ByteArray(64 * 1024)
                         var total = 0

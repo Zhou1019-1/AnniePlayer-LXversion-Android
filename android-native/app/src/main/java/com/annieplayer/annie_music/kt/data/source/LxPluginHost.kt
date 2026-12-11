@@ -2,6 +2,7 @@ package com.annieplayer.annie_music.kt.data.source
 
 import android.util.Base64
 import android.util.Log
+import com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoKeys
 import com.annieplayer.annie_music.kt.data.network.anyToJsonElement
 import com.annieplayer.annie_music.kt.data.network.globalOkHttp
 import com.annieplayer.annie_music.kt.data.network.json
@@ -239,12 +240,17 @@ object LxPluginHost {
         val result = instance.evaluate<String?>(
             "await globalThis.__lxInvoke(" + jsLit(source) + ", " + jsLit(infoJson) + ")",
         )
-        val url = result?.trim().orEmpty()
-        if (url.isEmpty()) throw IllegalStateException("插件未返回播放地址")
-        if (url.length > 2048 || !url.startsWith("http")) {
+        val raw = result?.trim().orEmpty()
+        if (raw.isEmpty()) throw IllegalStateException("插件未返回播放地址")
+        val media = LxMediaUrlParser.parse(raw)
+        if (media.url.length > 2048 || !media.url.startsWith("http")) {
             throw IllegalStateException("插件返回的地址非法")
         }
-        url
+        media.ekey?.let {
+            UmCryptoKeys.put(media.url, it)
+            Log.d(TAG, "播放地址携带 ekey（${it.length} 字符）")
+        }
+        media.url
     }
 
     // ── 内部 ──

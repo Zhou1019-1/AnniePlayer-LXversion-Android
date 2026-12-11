@@ -1,12 +1,17 @@
 # `native/` —— 项目的原生代码
 
-这里放**所有需要自己编译的原生代码**。APK 里最终会出现三个由我们构建的 `.so`，它们的来源各不相同：
+这里放**所有需要自己编译的原生代码**。APK 里最终会出现四个由我们构建的 `.so`，它们的来源各不相同：
 
 ```
 native/temari/            ← Rust crate（Apple FairPlay SAMPLE-AES 解密）
       │  cargo build --target aarch64-linux-android
       ▼
 app/src/main/jniLibs/arm64-v8a/libtemari.so        ← 产物（**已提交进仓库**）
+
+native/umcrypto/          ← Rust workspace（um_crypto 上游 + umcrypto-jni）
+      │  cargo build --target aarch64-linux-android -p umcrypto-jni
+      ▼
+app/src/main/jniLibs/arm64-v8a/libumcrypto.so      ← 产物（**已提交进仓库**）
 
 app/src/main/cpp/         ← C++（CMake，由 Gradle 的 externalNativeBuild 编译）
       ├─ native-temari.cpp    → libannietemari.so   ← JNI 包装，DT_NEEDED 指向 libtemari.so

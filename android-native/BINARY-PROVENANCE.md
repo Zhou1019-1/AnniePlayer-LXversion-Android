@@ -35,7 +35,29 @@
 - **构建脚本**：`native/temari/build-android.ps1`（Windows）/ `build-android.sh`；Gradle 的 `buildTemari` 会在源码变更时自动重编
 - **复核**：重编后比对 SHA256
 
-## 二之二、自编产物（加密容器解封器，源码未入库）
+## 二之二、自编产物（um_crypto 解密运行时）
+
+| 文件 | 大小 | SHA256 | 入库 commit |
+|---|---|---|---|
+| `app/src/main/jniLibs/arm64-v8a/libumcrypto.so` | 840.5 KB | `e9ebdb30b751e1367cb5a0bcbef4f19daa1d2229952386dcb2b6fb9653b3fea5` | 未提交（本轮新增） |
+
+- 入库的是 **cargo 产物原样**；APK 里是 AGP `stripDebugDebugSymbols` 之后的副本
+  （624,088 B，`52c2a6dbdf0e999edf86457dedc969a72003729e0f3a7807183cae97c26cde18`），
+  比对时拿 `app/build/intermediates/stripped_native_libs/` 那份，别拿 jniLibs 那份
+
+- **来源**：`native/umcrypto/`。上游 `um_crypto`（源码取自 `D:\lib_um_crypto_rust`，Apache-2.0 + MIT 双许可，
+  各 crate `0.1.13`），本项目新增 `umcrypto-jni` 一层 JNI 门面（`jni 0.22` / `serde_json 1.0`）
+- **产物结构**：单 `.so`，`System.loadLibrary("umcrypto")` 直接加载，无 C++ 包装层，也不进 `CMakeLists.txt`
+- **构建脚本**：`native/umcrypto/build-android.ps1`（Gradle 的 `buildUmcrypto` 挂在 `preBuild`，
+  源码变更自动重编；没装 Rust 时用入库产物并 WARN）
+- **链接参数**：`-Wl,-soname,libumcrypto.so` + 16 KB 页对齐（`max-page-size=16384`），
+  `llvm-readelf -d` 的 SONAME 与 `-l` 的 LOAD 对齐均已核过
+- **对外接口**：`UmCrypto.nativeProbe/nativeOpen/nativeDecrypt/nativeDestroy/nativeFormats`，
+  Kotlin 侧见 `core/audio/umcrypto/`
+- **复核**：`Get-FileHash -Algorithm SHA256` 比对；真值用 `samples/sample.mflac` + 接口 ekey
+  解出 `samples/sample.flac`（见 `umcrypto-jni/src/format.rs` 的单测）
+
+## 二之三、自编产物（加密容器解封器，源码未入库）
 
 | 文件 | 大小 | SHA256 | 入库 commit |
 |---|---|---|---|

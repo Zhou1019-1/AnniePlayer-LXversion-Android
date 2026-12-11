@@ -82,6 +82,12 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests.all {
+            it.maxHeapSize = "512m"
+        }
+    }
+
     packaging {
         resources {
             excludes += "DebugProbesKt.bin"
@@ -196,6 +202,36 @@ val buildUsbdac = tasks.register<Exec>("buildUsbdac") {
 }
 
 tasks.named("preBuild") { dependsOn(buildUsbdac) }
+
+val umcryptoDir = rootProject.file("native/umcrypto")
+val umcryptoSo = file("src/main/jniLibs/arm64-v8a/libumcrypto.so")
+
+val buildUmcrypto = tasks.register<Exec>("buildUmcrypto") {
+    group = "build"
+    description = "交叉编译 native/umcrypto（Rust）→ jniLibs/arm64-v8a/libumcrypto.so"
+    workingDir = umcryptoDir
+    inputs.files(
+        fileTree(File(umcryptoDir, "um_crypto")) {
+            exclude("**/target/**")
+        },
+        fileTree(File(umcryptoDir, "umcrypto-jni/src")),
+        File(umcryptoDir, "umcrypto-jni/Cargo.toml"),
+        File(umcryptoDir, "Cargo.toml"),
+        File(umcryptoDir, "Cargo.lock"),
+        File(umcryptoDir, "build-android.ps1"),
+    )
+    outputs.file(umcryptoSo)
+    onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
+    commandLine(
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        File(umcryptoDir, "build-android.ps1").absolutePath,
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildUmcrypto) }
 
 kotlin {
     compilerOptions {
