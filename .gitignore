@@ -109,5 +109,6 @@ android-native/native/usbdac/jniLibs/
 # git 连哈希都算不出来；许可信息见同目录 README.md 与各 crate 的 Cargo.toml
 android-native/native/usbdac/crates/usbdac-core/LICENSE
 android-native/native/usbdac/crates/usbdac-core/NOTICE
-
+# 构建产物的分离签名（只在打包机保留）
+*.so.sig
 

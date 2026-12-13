@@ -140,6 +140,7 @@ object LxPluginHost {
         sessions[cacheKey]?.let { if (!it.isClosed) return it }
         // 先按**原文**取身份，再取可执行正文（顺序不能反，见 [executableScript]）
         val ident = LxIdentity.parse(scriptRaw)
+        val sealed = AnnieUnseal.isSealed(scriptRaw)
         val script = executableScript(scriptRaw, ident)
         return sessionCreateLock.withLock {
             sessions[cacheKey]?.let { if (!it.isClosed) return@withLock it }
@@ -149,8 +150,10 @@ object LxPluginHost {
             // 只要它已经 send('inited') 报过 sources，就按成功处理（官方宿主也不会因此判失败）
             val failure = runCatching {
                 instance.installNatives(state)
-                instance.installScriptInfo(script, ident)
+                instance.installScriptInfo(script, ident, includeRawScript = !sealed)
                 instance.evaluate<Any?>(LX_PRELUDE, "lx-prelude.js")
+                // 加密插件：loadPlugin 内部会 compile 成 QuickJS 字节码并缓存，运行期只跑字节码；
+                // 明文字符串在本次调用返回后即无引用（Kotlin String 不能原地清零，只能压缩存活期）。
                 instance.loadPlugin(cacheKey, script, fileName)
                 // 注册可能是异步的（插件先 await 心跳再 on(request)，如「章鱼音源特供版」）：
                 // 给最多 2s 窗口，每次 100ms 驱动一次 JS 定时器队列
@@ -195,11 +198,12 @@ object LxPluginHost {
             val state = LxNativeState()
             // 先按**原文**取身份，再取可执行正文（顺序不能反，见 [executableScript]）
             val ident = LxIdentity.parse(scriptRaw)
+            val sealed = AnnieUnseal.isSealed(scriptRaw)
             val script = executableScript(scriptRaw, ident)
             val failure = runCatching {
                 quickJs(Dispatchers.Default) {
                     installNatives(state)
-                    installScriptInfo(script, ident)
+                    installScriptInfo(script, ident, includeRawScript = !sealed)
                     evaluate<Any?>(LX_PRELUDE, "lx-prelude.js")
                     loadPlugin(cacheKey, script, fileName)
                     // 少数插件把 inited 放在微任务/定时器里；安妮独家插件要先过本机握手才 send('inited')，
@@ -529,7 +533,11 @@ object LxPluginHost {
         return out
     }
 
-    private suspend fun QuickJs.installScriptInfo(script: String, identity: LxIdentity.Parsed) {
+    private suspend fun QuickJs.installScriptInfo(
+        script: String,
+        identity: LxIdentity.Parsed,
+        includeRawScript: Boolean = true,
+    ) {
         val header = LxPluginMeta.parseHeader(script, identity.fields)
         val infoJson = buildJsonObject {
             put("name", header.name)
@@ -537,7 +545,9 @@ object LxPluginHost {
             put("version", header.version)
             put("author", header.author)
             put("homepage", header.homepage)
-            put("rawScript", script)
+            // 加密插件不把正文塞进 JS 全局：那等于在 JS 堆里再留一份完整明文，
+            // 内存 dump 一抓一个准。第三方明文源保持旧行为（有人确实读它）。
+            if (includeRawScript) put("rawScript", script)
         }.toString()
         evaluate<Any?>("globalThis.__lxScriptInfoJson = " + jsLit(infoJson) + ";")
         // 安妮独家：把握手参数下发给插件（洛雪类插件不给 —— 与改造前行为一致）
@@ -850,3 +860,4 @@ object LxPluginMeta {
         )
     }
 }
+
