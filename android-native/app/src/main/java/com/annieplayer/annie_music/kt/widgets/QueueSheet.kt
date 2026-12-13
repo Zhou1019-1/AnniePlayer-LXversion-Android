@@ -1,7 +1,8 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,18 +25,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +48,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +60,7 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.annieplayer.annie_music.kt.data.model.LoopMode
 import com.annieplayer.annie_music.kt.data.model.Song
+import com.annieplayer.annie_music.kt.ui.theme.logicalSize
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -105,7 +114,7 @@ fun QueueSheet(
     modifier: Modifier = Modifier,
     loopMode: LoopMode = LoopMode.sequential,
 ) {
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "播放队列", onBack = onClose)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -119,7 +128,7 @@ fun QueueSheet(
     )
 
     // RN panelHeight = winH * 0.6
-    val panelMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
+    val panelMaxHeight = (logicalSize().height.value * 0.6f).dp
 
     // ── 拖拽排序 ──
     // localQueue 只在「拖拽进行中」与 queue 不同：拖拽是纯 UI 重排，
@@ -128,34 +137,52 @@ fun QueueSheet(
     var localQueue by remember(queue) { mutableStateOf(queue) }
     var dragFrom by remember { mutableStateOf(-1) }
     var dragStart by remember { mutableStateOf(-1) }
+    var dragTarget by remember { mutableStateOf(-1) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    var settleIndex by remember { mutableStateOf(-1) }
+    var settleOffset by remember { mutableFloatStateOf(0f) }
+    val listState = rememberLazyListState()
     val rowHeightPx = with(LocalDensity.current) { QueueRowHeight.toPx() }
     val dragEnabled = localQueue.size > 1
 
     // 当前曲按 **id** 认，不按 index：拖拽过程中下标一直在变，用 index 会认错行
     val currentSongId = queue.getOrNull(currentIndex)?.id
 
+    LaunchedEffect(settleIndex) {
+        if (settleIndex < 0) return@LaunchedEffect
+        withFrameNanos { }
+        settleOffset = 0f
+        settleIndex = -1
+    }
+
     fun applyDrag(dy: Float) {
         if (dragFrom < 0) return
         dragOffset += dy
-        // 每跨过一整行就重排一次，并把已消费的位移从偏移里扣掉 ——
-        // 行在列表里的位置因此始终跟着手指，不会出现「手指走了、行还在原地」。
-        val steps = (dragOffset / rowHeightPx).roundToInt()
-        if (steps == 0) return
-        val from = dragFrom
-        val to = (from + steps).coerceIn(0, localQueue.size - 1)
-        if (to == from) return
-        localQueue = localQueue.toMutableList().apply { add(to, removeAt(from)) }
-        dragFrom = to
-        dragOffset -= (to - from) * rowHeightPx
+        val info = listState.layoutInfo
+        val self = info.visibleItemsInfo.firstOrNull { it.index == dragFrom }
+        val first = info.visibleItemsInfo.firstOrNull()
+        val last = info.visibleItemsInfo.lastOrNull()
+        if (self != null && first != null && last != null) {
+            val minOffset = (first.offset - self.offset).toFloat()
+            val maxOffset = (last.offset + last.size - self.offset).toFloat() - rowHeightPx
+            if (maxOffset >= minOffset) dragOffset = dragOffset.coerceIn(minOffset, maxOffset)
+        }
+        dragTarget = (dragFrom + (dragOffset / rowHeightPx).roundToInt())
+            .coerceIn(0, localQueue.lastIndex)
     }
 
     fun finishDrag() {
-        val from = dragStart
-        val to = dragFrom
-        if (from >= 0 && to >= 0 && from != to) onMove(from, to)
+        val from = dragFrom
+        val to = dragTarget
+        if (from >= 0 && to >= 0 && from != to && from <= localQueue.lastIndex) {
+            settleIndex = to
+            settleOffset = dragOffset - (to - from) * rowHeightPx
+            localQueue = localQueue.toMutableList().apply { add(to, removeAt(from)) }
+            onMove(from, to)
+        }
         dragFrom = -1
         dragStart = -1
+        dragTarget = -1
         dragOffset = 0f
     }
 
@@ -173,27 +200,50 @@ fun QueueSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches() else Modifier)
                 .background(AppColors.scrim60),
         )
 
         // ── 底部面板：自下而上滑入 / 滑出 ──
-        Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()) {
+        val sidePanel = logicalSize().width > logicalSize().height
+        val sideWidth = (logicalSize().width.value * 0.42f).coerceIn(320f, 480f).dp
+        Box(
+            modifier = if (sidePanel) {
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(top = LandscapeSidePanelTopInset)
+                    .width(sideWidth)
+                    .navigationBarsPadding()
+            } else {
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+            },
+        ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { translationY = slide * size.height }
-                    .background(
-                        color = AppColors.surface,
-                        shape = RoundedCornerShape(topStart = AppRadius.r20, topEnd = AppRadius.r20),
-                    )
-                    .heightIn(max = panelMaxHeight)
-                    .padding(top = AppSpacing.sp20, bottom = AppSpacing.sp16),
+                modifier = if (sidePanel) {
+                    Modifier
+                        .fillMaxHeight()
+                        .graphicsLayer { translationX = slide * size.width }
+                        .background(
+                            color = AppColors.surface,
+                            shape = RoundedCornerShape(
+                                topStart = AppRadius.r20,
+                                topEnd = AppRadius.r20,
+                                bottomStart = AppRadius.r20,
+                            ),
+                        )
+                        .padding(top = AppSpacing.sp20, bottom = AppSpacing.sp16)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { translationY = slide * size.height }
+                        .background(
+                            color = AppColors.surface,
+                            shape = RoundedCornerShape(topStart = AppRadius.r20, topEnd = AppRadius.r20),
+                        )
+                        .heightIn(max = panelMaxHeight)
+                        .padding(top = AppSpacing.sp20, bottom = AppSpacing.sp16)
+                },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // 拖拽条
@@ -251,6 +301,7 @@ fun QueueSheet(
                     QueueSheetEmpty()
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                         contentPadding = PaddingValues(
                             start = AppSpacing.sp8,
@@ -260,6 +311,22 @@ fun QueueSheet(
                     ) {
                         itemsIndexed(items = localQueue, key = { _, song -> song.id }) { index, song ->
                             val isDragging = index == dragFrom
+                            val shift = when {
+                                dragFrom < 0 || isDragging -> 0f
+                                dragTarget > dragFrom && index in (dragFrom + 1)..dragTarget ->
+                                    -rowHeightPx
+                                dragTarget < dragFrom && index in dragTarget until dragFrom ->
+                                    rowHeightPx
+                                else -> 0f
+                            }
+                            val settle by animateFloatAsState(
+                                targetValue = if (index == settleIndex) settleOffset else 0f,
+                                animationSpec = spring(
+                                    stiffness = Spring.StiffnessMediumLow,
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                ),
+                                label = "queueSettle",
+                            )
                             // 【关键】pointerInput 的 block 只在 key 变化时重建，闭包里捕获的
                             // `index` 会一直停在首次组合那一刻。拖过一轮之后列表重排过，
                             // 再长按同一行拿到的就是旧下标 —— 表现为「一拖就跳到别的位置」。
@@ -279,13 +346,11 @@ fun QueueSheet(
                                     // 位移读在 graphicsLayer 的 lambda 里 → 每帧只失效 draw，
                                     // 不会因为拖拽触发整个列表重组
                                     .graphicsLayer {
-                                        translationY = if (isDragging) dragOffset else 0f
+                                        translationY = if (isDragging) dragOffset else shift + settle
                                         val s = if (isDragging) 1.02f else 1f
                                         scaleX = s
                                         scaleY = s
                                     }
-                                    // 被拖的那行不加位移动画，否则「跟随手指」会和动画打架
-                                    .then(if (isDragging) Modifier else Modifier.animateItem())
                                     .pointerInput(dragEnabled) {
                                         if (!dragEnabled) return@pointerInput
                                         detectDragGesturesAfterLongPress(
@@ -355,6 +420,15 @@ private fun QueueSheetItem(
             .height(QueueRowHeight)
             .clip(RoundedCornerShape(AppRadius.r10))
             .background(if (isCurrent) QueueSheetCurrentBg else Color.Transparent)
+            .semantics {
+                contentDescription = songRowA11yLabel(
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.album,
+                    index = index,
+                    playing = isCurrent,
+                )
+            }
             .clickableNoRipple(onPlay)
             .padding(horizontal = AppSpacing.sp8),
         verticalAlignment = Alignment.CenterVertically,
@@ -366,6 +440,7 @@ private fun QueueSheetItem(
             } else {
                 Text(
                     text = "${index + 1}",
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = AppColors.whiteA25,
                     fontSize = AppFontSize.xs,
                     fontWeight = AppFontWeight.medium,
@@ -397,7 +472,7 @@ private fun QueueSheetItem(
         }
         Spacer(modifier = Modifier.width(AppSpacing.sp12))
 
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).clearAndSetSemantics { }) {
             Text(
                 text = song.title,
                 color = if (isCurrent) AppColors.primary else AppColors.white,

@@ -149,6 +149,7 @@ enum class NewTabSectionKind {
     Hero,
     Tracks,
     Cards,
+    Artists,
 }
 
 data class NewTabItem(
@@ -159,6 +160,7 @@ data class NewTabItem(
     val cover: String = "",
     val inset: String = "",
     val atmos: Boolean = false,
+    val circle: Boolean = false,
     val target: HomeTarget? = null,
 )
 

@@ -38,6 +38,10 @@ internal fun parseAppleNewTab(raw: Map<String, Any?>): List<NewTabSection> {
     val groupingRel = jsonMap(grouping["relationships"]) ?: return emptyList()
     val tab = jsonMap(jsonList(jsonMap(groupingRel["tabs"])?.get("data")).firstOrNull())
         ?: return emptyList()
+    return parseAppleTabSections(tab)
+}
+
+internal fun parseAppleTabSections(tab: Map<String, Any?>): List<NewTabSection> {
     val tabRel = jsonMap(tab["relationships"]) ?: return emptyList()
     val elements = jsonList(jsonMap(tabRel["children"])?.get("data"))
     return elements.mapNotNull(::_appleNewTabSection)
@@ -169,6 +173,19 @@ private fun _appleNewTabCard(prefix: String, value: Any?): NewTabItem? {
             ),
         )
 
+        "artists" -> NewTabItem(
+            key = prefix + entityId,
+            title = name,
+            cover = cover,
+            circle = true,
+            target = HomeTarget.Artist(
+                platform = MusicPlatform.apple,
+                id = entityId,
+                name = name,
+                picture = cover,
+            ),
+        )
+
         else -> null
     }
 }
@@ -213,10 +230,11 @@ internal fun parseAppleNewTabRoom(raw: Map<String, Any?>): NewTabRoom? {
     }
     val items = contents.mapNotNull { value -> _appleNewTabCard("$id:", value) }
     if (items.isEmpty()) return null
+    val isArtists = contents.any { value -> jsonStr(jsonMap(value)?.get("type")) == "artists" }
     return NewTabRoom(
         id = id,
         title = title,
-        kind = NewTabSectionKind.Cards,
+        kind = if (isArtists) NewTabSectionKind.Artists else NewTabSectionKind.Cards,
         items = items,
     )
 }

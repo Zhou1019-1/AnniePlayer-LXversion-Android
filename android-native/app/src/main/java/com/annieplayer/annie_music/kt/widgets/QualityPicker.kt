@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -27,12 +26,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.data.model.Quality
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -105,7 +106,7 @@ fun QualityPickerSheet(
     avoidMiniPlayer: Boolean = false,
     miniPlayerVisible: Boolean = false,
 ) {
-    BackHandler(enabled = visible) { onCancel() }
+    OverlayShell(visible = visible, title = "下载音质", onBack = onCancel)
 
     val fade by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -115,7 +116,7 @@ fun QualityPickerSheet(
 
     val source = if (qualities.isEmpty()) listOf(Quality.k128k) else qualities
     val sorted = remember(source) { source.sortedBy { QualityPickerOrder.indexOf(it) } }
-    val reserve = if (avoidMiniPlayer && miniPlayerVisible) AppSize.miniPlayerReserve else 0.dp
+    val reserve = if (avoidMiniPlayer && miniPlayerVisible) AdaptiveLayout.miniPlayerReserve() else 0.dp
     val bottomInset = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
 
     // 【关键 · 全屏浮层不得吃掉下层点击】
@@ -134,16 +135,7 @@ fun QualityPickerSheet(
         // 注意不能用 clickable(enabled = false)：Compose 里 disabled 的 clickable
         // 依然占据命中测试，会把下层（顶栏/搜索框/迷你条）的点击全部挡掉。
         // 注意 `onClick = {}` 不能删：它是吃掉触摸、阻止点击穿透到下层页面的唯一手段。
-        val scrimInteraction = remember { MutableInteractionSource() }
-        val scrimClickModifier = if (visible) {
-            Modifier.clickable(
-                interactionSource = scrimInteraction,
-                indication = null,
-                onClick = {},
-            )
-        } else {
-            Modifier
-        }
+        val scrimClickModifier = if (visible) Modifier.swallowTouches().blockTouches() else Modifier
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -153,23 +145,9 @@ fun QualityPickerSheet(
 
         // ── 底部面板 ──
         Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            val panelInteraction = remember { MutableInteractionSource() }
-            // 吞掉面板内的点击，避免穿透到遮罩触发取消（对齐 Dart 的空 onTap）；
-            // 隐藏时整条 clickable 都不挂：面板只靠 alpha=0 隐形、**没有移出屏幕**，
-            // 若保留 disabled 的 clickable，会在屏幕底部留下一片隐形热区。
-            val panelClickModifier = if (visible) {
-                Modifier.clickable(
-                    interactionSource = panelInteraction,
-                    indication = null,
-                    onClick = { },
-                )
-            } else {
-                Modifier
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(panelClickModifier)
                     .background(
                         color = AppColors.surface,
                         shape = RoundedCornerShape(topStart = AppRadius.r20, topEnd = AppRadius.r20),
@@ -226,6 +204,7 @@ fun QualityPickerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(AppColors.whiteA05, RoundedCornerShape(AppRadius.card))
+                        .a11yRowLabel("取消")
                         .clickable(
                             enabled = visible,
                             interactionSource = cancelInteraction,
@@ -265,6 +244,7 @@ private fun QualityPickerOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(AppColors.whiteA03, RoundedCornerShape(AppRadius.card))
+            .a11yRowLabel(qualityOptionLabel(labelOf(quality), descOf(quality)))
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,

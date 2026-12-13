@@ -6,9 +6,9 @@
 Kotlin + Jetpack Compose · Media3 · 自编 ffmpeg · 自研原生输出通路与本地解码
 
 [![license](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-[![platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3ddc84)](#下载安装)
+[![platform](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3ddc84)](#下载安装)
 [![abi](https://img.shields.io/badge/ABI-arm64--v8a-orange)](#下载安装)
-[![version](https://img.shields.io/badge/version-1.0.0-lightgrey)](#版本与发布)
+[![version](https://img.shields.io/badge/version-1.0.1-lightgrey)](#版本与发布)
 
 **[兄弟项目：Windows / macOS 桌面版](https://github.com/Zhou1019-1/AnniePlayer-LXversion) · [功能总览](#功能总览) · [常见问题](#常见问题)**
 
@@ -182,7 +182,7 @@ versionCode: 2
 | 层 | 选型 |
 |---|---|
 | 语言 / UI | Kotlin 2.4 · Jetpack Compose（BOM 2026.06.01）· Material 3 · 自绘图标 |
-| 编译 | AGP 9.1 · compileSdk 36 · minSdk 24 · NDK 27.1.12297006 · 仅 arm64-v8a |
+| 编译 | AGP 9.1 · compileSdk 36 · minSdk 26 · NDK 27.1.12297006 · 仅 arm64-v8a |
 | 播放 | Media3 1.4.1（ExoPlayer / HLS / MediaSession / OkHttp datasource） |
 | 原生层 | C++ / CMake：Oboe / AAudio / UAC 直通 / r8brain / 自编 ffmpeg 8.1.3 / TagLib |
 | 解密 | Rust（Temari：区域独占串流分片解密，Gradle 自动交叉编译，产物入库） |
@@ -215,7 +215,7 @@ android-native/                     主程序（AnniePlayer）
 
 **主程序**
 
-- 系统要求：**Android 7.0（API 24）及以上**，仅 **arm64-v8a**
+- 系统要求：**Android 8.0（API 26）及以上**，仅 **arm64-v8a**
 - 从 [Releases](https://github.com/Zhou1019-1/AnniePlayer-LXversion-Android/releases) 下载 APK 安装
 - 覆盖安装不丢曲库、收藏、歌单与设置；卸载会清空应用私有数据
 - 正式包由维护者签名，**不同签名不能互相覆盖安装**（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`），换签名＝必须卸载重装

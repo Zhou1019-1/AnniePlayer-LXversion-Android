@@ -1112,7 +1112,7 @@ internal fun switchState(st: PlayerState, index: Int): PlayerState? {
         currentIndex = index,
         currentSong = song,
         isPlaying = true,
-        audioInfo = AudioInfo(),
+        audioInfo = if (index == st.currentIndex) st.audioInfo else AudioInfo(),
     )
 }
 

@@ -32,6 +32,9 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
@@ -83,6 +86,7 @@ fun ResumePlayingPill(
                 .height(ResumePillHeight)
                 .glassPanel(shape = shape, tint = AppColors.surfaceLight.copy(alpha = 0.5f))
                 .clickableRipple(onClick)
+                .semantics { contentDescription = "正在播放：跳转到当前播放的歌曲位置" }
                 .padding(horizontal = AppSpacing.sp16),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -91,6 +95,7 @@ fun ResumePlayingPill(
             Spacer(modifier = Modifier.width(AppSpacing.sp8))
             Text(
                 text = label,
+                modifier = Modifier.clearAndSetSemantics { },
                 color = AppColors.white,
                 fontSize = AppFontSize.size13,
                 fontWeight = AppFontWeight.semiBold,

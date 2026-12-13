@@ -32,6 +32,10 @@ val qqHeaders: Map<String, String> = mapOf(
 /** 移动端搜索接口（单次 60 条，比旧网页接口快约 3 倍）。 */
 internal const val qqMusicuUrl = "https://u.y.qq.com/cgi-bin/musicu.fcg"
 
+internal const val QQ_SEARCH_TYPE_SONG = 7
+internal const val QQ_SEARCH_TYPE_SINGER = 1
+internal const val QQ_SEARCH_TYPE_ALBUM = 2
+
 /** musicu `comm.guid`：32 位 hex，进程内随机一次。 */
 internal val qqMusicuGuid: String by lazy {
     val hex = "0123456789abcdef"

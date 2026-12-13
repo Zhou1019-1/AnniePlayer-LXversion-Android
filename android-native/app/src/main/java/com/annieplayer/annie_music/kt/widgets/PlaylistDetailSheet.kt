@@ -66,8 +66,10 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import android.graphics.Matrix
 import android.view.TextureView
+import android.view.View
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -423,6 +425,7 @@ private fun PlaylistDetailContent(
             DetailTopBar(
                 onClose = { requestClose() },
                 loading = st.loading,
+                announceAs = pageEnteredLabel("歌单", st.name),
                 actions = if (st.hasPlaylist) {
                     {
                         SelectModeActions(
@@ -612,6 +615,7 @@ private fun PlaylistHeroVideo(st: PlaylistDetailState) {
         cover = st.cover,
         tallCover = st.tallCover,
         motionCover = st.motionCover,
+        label = "歌单封面",
     )
 }
 
@@ -717,6 +721,7 @@ private fun PlaylistDetailHero(
                 DetailRoundIconButton(
                     onClick = onBatch,
                     enabled = st.selectedIds.isNotEmpty(),
+                    label = "下载所选",
                 ) { tint ->
                     DownloadIconPlaceholder(
                         modifier = Modifier.size(AppIconSize.icon20),
@@ -754,11 +759,13 @@ private fun PlaylistDetailSongRow(
     onToggle: (String) -> Unit,
 ) {
     val subtitle = if (song.album.isNullOrEmpty()) song.artist else "${song.artist} · ${song.album}"
+    val selection = rememberSelectionRow(selectMode, selected) { onToggle(song.id) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(AppSize.detailRowHeight)
+            .selectionEntryBounds(selection.entry)
             .then(
                 when {
                     // 命中当前歌：主色 8% 圆角底 + 左侧 3dp 圆头主色条（与队列 / 其它详情页同款）
@@ -767,12 +774,23 @@ private fun PlaylistDetailSongRow(
                     else -> Modifier
                 },
             )
-            .clickableNoRipple { if (selectMode) onToggle(song.id) else onPlay(song) }
+            .semantics {
+                contentDescription = songRowA11yLabel(
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.album,
+                    index = index,
+                    playing = playing,
+                    selecting = selectMode,
+                    selected = selected,
+                )
+            }
+            .clickableNoRipple { if (selectMode) selection.tap() else onPlay(song) }
             .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.width(AppSpacing.sp28),
+            modifier = Modifier.width(AppSpacing.sp28).clearAndSetSemantics { },
             contentAlignment = Alignment.Center,
         ) {
             if (playing) {
@@ -792,7 +810,7 @@ private fun PlaylistDetailSongRow(
         SongRowCoverArt(coverUrl = song.cover)
         Spacer(modifier = Modifier.width(AppSpacing.sp10))
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clearAndSetSemantics { },
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.Start,
         ) {
@@ -815,7 +833,7 @@ private fun PlaylistDetailSongRow(
         }
         // 行尾槽位：多选态 = 勾选框；常态 = ♥ · ⋮
         if (selectMode) {
-            SelectCheckBox(checked = selected, onToggle = { onToggle(song.id) })
+            SelectCheckBox(label = song.title, checked = selected, onToggle = { onToggle(song.id) })
         } else {
             SongRowActions(
                 song = song,
@@ -833,12 +851,17 @@ internal fun PlaylistMotionCover(
     videoUrl: String,
     previewUrl: String,
     modifier: Modifier = Modifier,
+    label: String = "封面",
 ) {
     val context = LocalContext.current
     var ready by remember(videoUrl) { mutableStateOf(false) }
     var videoSize by remember(videoUrl) { mutableStateOf(IntSize.Zero) }
     var viewSize by remember(videoUrl) { mutableStateOf(IntSize.Zero) }
-    val texture = remember(videoUrl) { TextureView(context) }
+    val texture = remember(videoUrl) {
+        TextureView(context).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+    }
     var player by remember(videoUrl) { mutableStateOf<ExoPlayer?>(null) }
     LaunchedEffect(videoUrl) {
         withContext(Dispatchers.IO) { MotionCoverCache.warm(context) }
@@ -880,7 +903,7 @@ internal fun PlaylistMotionCover(
     Box(modifier = modifier) {
         AsyncImage(
             model = previewUrl,
-            contentDescription = "歌单封面",
+            contentDescription = label,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )

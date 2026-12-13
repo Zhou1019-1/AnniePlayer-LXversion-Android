@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -30,6 +31,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.annieplayer.annie_music.kt.core.remote.playModeLabel
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
@@ -63,6 +66,7 @@ fun RemoteModeChip(
             }
             .clip(RoundedCornerShape(AppRadius.pill))
             .background(background)
+            .a11yRowLabel(playModeLabel(modeId, ""))
             .clickable(
                 interactionSource = interaction,
                 indication = null,

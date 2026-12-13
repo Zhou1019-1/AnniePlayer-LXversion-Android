@@ -171,6 +171,7 @@ fun LocalAlbumListScreen(
             LocalSortRow(
                 hint = "共 ${ordered.size} 张",
                 sortLabel = sort.label,
+                sortNextLabel = sort.next().label,
                 onCycleSort = {
                     // 换模式时方向落到该模式的默认值（发行时间/歌曲数→降序，名字/艺术家→升序）
                     val next = sort.next()

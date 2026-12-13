@@ -21,19 +21,13 @@ data class AppleMediaPlaylist(
     val keyUris: List<String>,
 ) {
     fun keyForSegment(index: Int): String {
-        if (index == 0) return GENERIC_SKD
-        val segmentKey = segments.getOrNull(index)?.keyUri
-        if (!segmentKey.isNullOrEmpty() && !segmentKey.startsWith(GENERIC_SKD_PREFIX)) {
-            return segmentKey
-        }
-        return keyUris.firstOrNull {
-            it.isNotEmpty() && it != GENERIC_SKD && !it.startsWith(GENERIC_SKD_PREFIX)
-        } ?: GENERIC_SKD
+        val segmentKey = segments.getOrNull(index)?.keyUri.orEmpty()
+        if (segmentKey.isNotEmpty()) return segmentKey
+        return keyUris.firstOrNull { it.isNotEmpty() } ?: GENERIC_SKD
     }
 }
 
 const val GENERIC_SKD = "skd://itunes.apple.com/P000000000/s1/e1"
-private const val GENERIC_SKD_PREFIX = "skd://itunes.apple.com/P000000000"
 
 private val _attr = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
 

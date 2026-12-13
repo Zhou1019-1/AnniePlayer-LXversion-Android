@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -73,6 +74,7 @@ private const val SelectCheckTintMs = 120
  */
 @Composable
 fun SelectCheckBox(
+    label: String,
     checked: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
@@ -80,6 +82,8 @@ fun SelectCheckBox(
 ) {
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
+    val dragEntry = remember { SelectionDragEntry() }
+    SelectionCheckBoxTarget(dragEntry, checked, enabled, onToggle)
     val drawProgress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = tween(durationMillis = SelectCheckDrawMs, easing = AppEasing.easeOut),
@@ -100,6 +104,7 @@ fun SelectCheckBox(
         modifier = modifier
             // 命中区 ≥48dp：本修饰符只负责预留布局空间，触摸外扩由输入层自动完成
             .minimumInteractiveComponentSize()
+            .selectionEntryBounds(dragEntry)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -109,7 +114,7 @@ fun SelectCheckBox(
                 onToggle()
             }
             .semantics {
-                contentDescription = if (checked) "已选择" else "选择"
+                contentDescription = selectableLabel(label, checked)
                 role = Role.Checkbox
             },
         contentAlignment = Alignment.Center,

@@ -34,7 +34,7 @@ internal object LocalScanIndex {
 
     private const val TAG = "LocalScanIndex"
     private const val FILE_NAME = "scan_dirs.json"
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -80,7 +80,7 @@ internal object LocalScanIndex {
         }
         val parsed = try {
             val idx = json.decodeFromString(IndexFile.serializer(), f.readText())
-            if (idx.version > VERSION) emptyMap() else idx.dirs
+            if (idx.version != VERSION) emptyMap() else idx.dirs
         } catch (t: Throwable) {
             Log.w(TAG, "[scan] read failed: ${t.message}")
             emptyMap()

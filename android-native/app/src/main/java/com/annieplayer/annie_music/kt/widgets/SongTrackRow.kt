@@ -15,6 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,11 +42,14 @@ fun SongTrackRow(
     selected: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
     downloadStatus: DownloadStatus? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
+    val selection = rememberSelectionRow(selectMode, selected) { onToggleSelect?.invoke() }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(AppSize.detailRowHeight)
+            .selectionEntryBounds(selection.entry)
             .then(
                 when {
                     playing -> Modifier.playingRowBackground(playingTint)
@@ -51,12 +57,27 @@ fun SongTrackRow(
                     else -> Modifier
                 },
             )
-            .clickableNoRipple { if (selectMode) onToggleSelect?.invoke() else onClick() }
+            .semantics {
+                contentDescription = songRowA11yLabel(
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.album,
+                    index = index,
+                    playing = playing,
+                    selecting = selectMode,
+                    selected = selected,
+                )
+            }
+            .clickableNoRipple { if (selectMode) selection.tap() else onClick() }
             .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leading != null) {
+            leading()
+            Spacer(modifier = Modifier.width(AppSpacing.sp4))
+        }
         Box(
-            modifier = Modifier.width(AppSpacing.sp28),
+            modifier = Modifier.width(AppSpacing.sp28).clearAndSetSemantics { },
             contentAlignment = Alignment.Center,
         ) {
             if (playing) {
@@ -75,7 +96,7 @@ fun SongTrackRow(
         SongRowCoverArt(coverUrl = song.cover)
         Spacer(modifier = Modifier.width(AppSpacing.sp10))
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clearAndSetSemantics { },
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.Start,
         ) {
@@ -97,7 +118,7 @@ fun SongTrackRow(
             )
         }
         if (selectMode && onToggleSelect != null) {
-            SelectCheckBox(checked = selected, onToggle = onToggleSelect)
+            SelectCheckBox(label = song.title, checked = selected, onToggle = onToggleSelect)
         } else {
             SongRowActions(
                 song = song,

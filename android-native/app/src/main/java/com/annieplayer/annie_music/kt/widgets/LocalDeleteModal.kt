@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -36,9 +35,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,8 +112,7 @@ fun LocalDeleteModal(
 
     if (!rendered) return
 
-    // 退场动画期间不再吃返回键（已经关过一次了）
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "删除确认", onBack = onClose)
 
     // 每次打开都从偏好里读：用户上次的选择会被记住，不会恢复默认
     var deleteFile by remember(visible) { mutableStateOf(LocalLibraryStore.loadDeleteLocalFile()) }
@@ -128,7 +128,7 @@ fun LocalDeleteModal(
                 .fillMaxSize()
                 .graphicsLayer { alpha = appear.value }
                 .background(AppColors.scrim60)
-                .clickableNoRipple { },
+                .swallowTouches().blockTouches(),
         )
 
         // ── 卡片：放大 + 上浮 ──
@@ -155,7 +155,6 @@ fun LocalDeleteModal(
                     color = AppColors.whiteA06,
                     shape = RoundedCornerShape(AppRadius.r20),
                 )
-                .clickableNoRipple { }
                 .padding(horizontal = AppSpacing.sp20, vertical = AppSpacing.sp24),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -290,7 +289,12 @@ private fun DeleteFileToggleRow(
             .fillMaxWidth()
             .background(if (active) DeleteRedSoft else AppColors.whiteA03, shape)
             .border(1.dp, if (active) DeleteRedBorder else AppColors.whiteA06, shape)
-            .clickableNoRipple { if (enabled) onToggle() }
+            .selectableSegment(
+                label = "同时删除本地文件",
+                isSelected = checked,
+                onClick = { if (enabled) onToggle() },
+                enabled = enabled,
+            )
             .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -357,6 +361,7 @@ private fun ModalActionButton(
                 scaleY = scale
             }
             .background(container, RoundedCornerShape(AppRadius.card))
+            .a11yRowLabel(label)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

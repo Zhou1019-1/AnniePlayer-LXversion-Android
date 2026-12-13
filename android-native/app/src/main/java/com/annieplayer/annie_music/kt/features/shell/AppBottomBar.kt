@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -33,6 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.draw.drawWithCache
@@ -46,6 +50,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,20 +72,25 @@ import com.annieplayer.annie_music.kt.ui.theme.AppEasing
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.ui.theme.LocalCoverThemePalette
 import com.annieplayer.annie_music.kt.features.tools.ToolsGlyph
 import com.annieplayer.annie_music.kt.widgets.BarGlassSpec
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.LocalLibraryGlyph
+import com.annieplayer.annie_music.kt.widgets.LocalSelectionBottomEdge
 import com.annieplayer.annie_music.kt.widgets.MediaLibraryGlyph
 import com.annieplayer.annie_music.kt.widgets.MiniProgressBar
 import com.annieplayer.annie_music.kt.widgets.MovingText
 import com.annieplayer.annie_music.kt.widgets.PlaylistParseGlyph
 import com.annieplayer.annie_music.kt.widgets.HomeGlyph
 import com.annieplayer.annie_music.kt.widgets.VinylRecord
+import com.annieplayer.annie_music.kt.widgets.blockTouches
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
 import com.annieplayer.annie_music.kt.widgets.refractionGlass
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -100,12 +111,6 @@ private val PlayingDotSize = 12.dp
 
 /** 「正在播放」指示点外环宽度（取页面底色，把点从封面颜色里「抠」出来） */
 private val PlayingDotRing = 2.dp
-
-/** tab 视觉块高度 = 中间封面盒边长的 75%（60dp × 0.75 = 45dp） */
-private val BottomBarTabContentHeight = AppSize.bottomBarCoverSize * 0.75f
-
-/** tab 图标边长：整块 45dp 里去掉 10sp 标签与 2dp 间距后剩下的高度（≈30dp） */
-private val BottomBarTabIconSize = BottomBarTabContentHeight * 0.66f
 
 /** 同侧两颗 tab 之间的间距 */
 private val BottomBarTabGroupGap = AppSpacing.sp6
@@ -170,15 +175,32 @@ fun AppBottomBar(
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier,
     glassCoverUrl: String = "",
+    coverAlpha: () -> Float = { 1f },
 ) {
-    val barHeight = AppSize.bottomBarHeight
+    val screenWidth = AdaptiveLayout.logicalWidth()
+    val barScale = 1f
+    val barHeight = AdaptiveLayout.barHeight(screenWidth)
     val barShape = RoundedCornerShape(percent = 50)
-    val coverSize = AppSize.bottomBarCoverSize
+    val coverSize = AppSize.bottomBarCoverSize * barScale
     val panelHeight = barHeight + bottomInset
+    val panelWidth = AdaptiveLayout.bottomBarWidth(screenWidth)
+    val tabHit = AppSize.bottomBarTabHitSize * barScale
+    val sidePadding = BottomBarSidePadding * barScale
+    val groupGap = BottomBarTabGroupGap * barScale
+    val miniCoverStart = BottomBarMiniCoverStart * barScale
+    val miniGap = BottomBarMiniGap * barScale
+    val tabIconSize = coverSize * 0.75f * 0.66f
+    val miniProgressHeight = AppSize.bottomBarMiniProgressHeight * barScale
+    val miniTitleStyle = BottomBarMiniTitleStyle.copy(fontSize = AppFontSize.size17 * barScale)
 
     val effectiveCover = coverUrl.ifEmpty { fallbackCoverUrl }
     val glassCover = glassCoverUrl.ifEmpty { effectiveCover }
     val hasSong = title.isNotEmpty()
+
+    val selectionBottomEdge = LocalSelectionBottomEdge.current
+    DisposableEffect(selectionBottomEdge) {
+        onDispose { selectionBottomEdge.px = null }
+    }
 
     // 0 = 底栏态；1 = 迷你播放器态。三者（封面位移 / tab 淡出 / 迷你元素淡入）共用这一条进度。
     val morph = animateFloatAsState(
@@ -205,7 +227,8 @@ fun AppBottomBar(
 
     Box(
         modifier = modifier
-            .fillMaxWidth(AppSize.bottomBarWidthFraction)
+            .onGloballyPositioned { selectionBottomEdge.px = it.boundsInRoot().top }
+            .width(panelWidth)
             // 整块高度 = 内容区 + 底部内缩：玻璃一直铺到屏幕底边（消除底部缝隙）
             .requiredHeight(panelHeight),
     ) {
@@ -215,9 +238,8 @@ fun AppBottomBar(
             tint = glassTint,
             coverUrl = glassCover,
             modifier = Modifier.fillMaxSize(),
-        ) {
-            if (isMiniPlayer) onOpenPlayer()
-        }
+            onClick = if (isMiniPlayer) onOpenPlayer else null,
+        )
 
         // ── ② 内容层：只有内容区那么高、贴顶 → 内容天然避开手势条 ──
         BoxWithConstraints(
@@ -230,8 +252,8 @@ fun AppBottomBar(
             val centerLeft = (width - coverSize) / 2
 
             // 迷你态文字 / 进度条的横向占用（避开左侧封面；右侧已无播放钮 → 直接贴右内边距）
-            val miniTextStart = BottomBarMiniCoverStart + coverSize + BottomBarMiniGap
-            val miniTextEnd = BottomBarSidePadding
+            val miniTextStart = miniCoverStart + coverSize + miniGap
+            val miniTextEnd = sidePadding
 
             // ── ②-a 迷你播放器元素（淡入） ──
             Column(
@@ -239,13 +261,20 @@ fun AppBottomBar(
                     .align(Alignment.CenterStart)
                     .padding(start = miniTextStart, end = miniTextEnd)
                     .graphicsLayer { alpha = morph.value }
+                    .a11yRowLabel(
+                        when {
+                            !hasSong -> "暂无播放"
+                            isMiniPlayer -> "$title，$artist，打开播放页"
+                            else -> "$title，$artist"
+                        },
+                    )
                     .clickableNoRipple { if (isMiniPlayer) onOpenPlayer() },
                 verticalArrangement = Arrangement.Center,
             ) {
                 MovingText(
                     text = if (hasSong) title else "暂无播放",
                     threshold = 15,
-                    style = BottomBarMiniTitleStyle,
+                    style = miniTitleStyle,
                 )
                 Spacer(modifier = Modifier.height(AppSpacing.sp4))
                 Text(
@@ -264,7 +293,7 @@ fun AppBottomBar(
             ) {
                 MiniProgressBarHost(
                     progress = progress,
-                    height = AppSize.bottomBarMiniProgressHeight,
+                    height = miniProgressHeight,
                 )
             }
 
@@ -280,9 +309,9 @@ fun AppBottomBar(
                 onClick = { onSelectTab(AppTab.Home) },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(start = BottomBarSidePadding)
+                    .padding(start = sidePadding)
                     .graphicsLayer { alpha = 1f - morph.value },
-                icon = { tint -> HomeGlyph(modifier = Modifier.size(BottomBarTabIconSize), tint = tint) },
+                icon = { tint -> HomeGlyph(modifier = Modifier.size(tabIconSize), tint = tint) },
             )
             // 主页右侧：收藏媒体库 tab（图标是「书页 + 书身 + 音符」的资料库形，
             // 与右侧本地曲库的「书身 + 音符」刻意区分）
@@ -294,10 +323,10 @@ fun AppBottomBar(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(
-                        start = BottomBarSidePadding + AppSize.bottomBarTabHitSize + BottomBarTabGroupGap,
+                        start = sidePadding + tabHit + groupGap,
                     )
                     .graphicsLayer { alpha = 1f - morph.value },
-                icon = { tint -> MediaLibraryGlyph(modifier = Modifier.size(BottomBarTabIconSize), tint = tint) },
+                icon = { tint -> MediaLibraryGlyph(modifier = Modifier.size(tabIconSize), tint = tint) },
             )
             BottomBarTab(
                 label = "工具",
@@ -307,10 +336,10 @@ fun AppBottomBar(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(
-                        end = BottomBarSidePadding + AppSize.bottomBarTabHitSize + BottomBarTabGroupGap,
+                        end = sidePadding + tabHit + groupGap,
                     )
                     .graphicsLayer { alpha = 1f - morph.value },
-                icon = { tint -> ToolsGlyph(modifier = Modifier.size(BottomBarTabIconSize), tint = tint) },
+                icon = { tint -> ToolsGlyph(modifier = Modifier.size(tabIconSize), tint = tint) },
             )
             BottomBarTab(
                 label = "本地",
@@ -319,9 +348,9 @@ fun AppBottomBar(
                 onClick = { onSelectTab(AppTab.Library) },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = BottomBarSidePadding)
+                    .padding(end = sidePadding)
                     .graphicsLayer { alpha = 1f - morph.value },
-                icon = { tint -> LocalLibraryGlyph(modifier = Modifier.size(BottomBarTabIconSize), tint = tint) },
+                icon = { tint -> LocalLibraryGlyph(modifier = Modifier.size(tabIconSize), tint = tint) },
             )
 
             // ── ②-c 封面（两态共用**同一个**元素，靠位移实现「左滑」，保证视觉连续） ──
@@ -329,11 +358,12 @@ fun AppBottomBar(
                 coverUrl = effectiveCover,
                 isPlaying = isPlaying,
                 onOpenPlayer = onOpenPlayer,
+                coverAlpha = coverAlpha,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .offset {
                         val t = morph.value
-                        val left = centerLeft * (1f - t) + BottomBarMiniCoverStart * t
+                        val left = centerLeft * (1f - t) + miniCoverStart * t
                         IntOffset(left.roundToPx(), 0)
                     },
             )
@@ -350,20 +380,24 @@ private fun BottomBarCover(
     coverUrl: String,
     isPlaying: Boolean,
     onOpenPlayer: () -> Unit,
+    coverAlpha: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val coverShape = RoundedCornerShape(AppRadius.r16)
     // 封面加载失败 → 回退黑胶占位；换 URL 后自动复位（key = 封面地址）
     var coverFailed by remember(coverUrl) { mutableStateOf(false) }
     val showVinyl = coverUrl.isEmpty() || coverFailed
+    val scale = 1f
 
     Box(
         modifier = modifier
-            .size(AppSize.bottomBarCoverSize)
+            .size(AppSize.bottomBarCoverSize * scale)
+            .graphicsLayer { alpha = coverAlpha() }
             .clip(coverShape)
             .background(AppColors.whiteA03)
             .border(AppBorder.thin, AppColors.whiteA15, coverShape)
-            .clickableNoRipple(onOpenPlayer),
+            .clickableNoRipple(onOpenPlayer)
+            .semantics { contentDescription = "打开播放页" },
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -384,10 +418,10 @@ private fun BottomBarCover(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = AppSpacing.sp4, bottom = AppSpacing.sp4)
-                    .size(PlayingDotSize)
+                    .padding(end = AppSpacing.sp4 * scale, bottom = AppSpacing.sp4 * scale)
+                    .size(PlayingDotSize * scale)
                     .background(AppColors.primary, CircleShape)
-                    .border(PlayingDotRing, AppColors.background, CircleShape),
+                    .border(PlayingDotRing * scale, AppColors.background, CircleShape),
             )
         }
     }
@@ -435,7 +469,7 @@ private fun BottomBarGlass(
     tint: State<Color>,
     coverUrl: String,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val imageLoader = remember(context) { context.imageLoader }
@@ -539,8 +573,16 @@ private fun BottomBarGlass(
                 }
             }
             // 迷你态：整条底栏任意位置都进播放页（元素之间的空白也是）；
-            // 底栏态仍是空实现，只屏蔽穿透到下层列表。
-            .clickableNoRipple(onClick),
+            // 底栏态只屏蔽穿透到下层列表，不设可点语义。
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clickableNoRipple(onClick)
+                        .semantics { contentDescription = "打开播放页" }
+                } else {
+                    Modifier.blockTouches()
+                },
+            ),
     )
 }
 
@@ -564,16 +606,22 @@ private fun BottomBarTab(
     icon: @Composable (Color) -> Unit,
 ) {
     val tint = if (selected) AppColors.white else AppColors.whiteA45
+    val scale = 1f
     Box(
         modifier = modifier
-            .width(AppSize.bottomBarTabHitSize)
-            .height(AppSize.bottomBarHeight)
-            .then(if (enabled) Modifier.clickableNoRipple(onClick) else Modifier),
+            .width(AppSize.bottomBarTabHitSize * scale)
+            .height(AppSize.bottomBarHeight * scale)
+            .selectableSegment(
+                label = label,
+                isSelected = selected,
+                onClick = onClick,
+                enabled = enabled,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .heightIn(min = BottomBarTabContentHeight)
+                .heightIn(min = AppSize.bottomBarCoverSize * scale * 0.75f)
                 .background(
                     color = if (selected) AppColors.primaryA15 else Color.Transparent,
                     shape = RoundedCornerShape(AppRadius.r10),
@@ -591,7 +639,7 @@ private fun BottomBarTab(
                 Text(
                     text = label,
                     color = tint,
-                    fontSize = AppFontSize.size10,
+                    fontSize = AppFontSize.size10 * scale,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                 )

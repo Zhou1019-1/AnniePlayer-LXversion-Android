@@ -67,6 +67,8 @@ internal fun resolveOutputPlan(
     bitPerfectGranted: Boolean = false,
     dsdTargetRate: Int = 0,
     rawPassthrough: Boolean = false,
+    deviceFixedRate: Int = 0,
+    deviceDepth: Int = 0,
     canBuildRate: (Int) -> Boolean = ::platformCanBuildRate,
 ): OutputPlan {
     val tuned = mode == AudioOutputMode.tuned
@@ -104,6 +106,7 @@ internal fun resolveOutputPlan(
 
     val sampleRate = when {
         dsdTargetRate > 0 -> dsdTargetRate
+        deviceFixedRate > 0 && deviceFixedRate != sourceRate -> deviceFixedRate
         followSourceRateNow && sourceRate > 0 -> 0
         !tuned && bitPerfectGranted -> 0
         !tuned && exclusiveSink && bitExactSink -> 0
@@ -116,7 +119,9 @@ internal fun resolveOutputPlan(
     val resampling = sampleRate > 0 && decoded > 0 && sampleRate != decoded
 
     val bitDepth = when {
-        tuned || resampling -> PLAN_FLOAT_DEPTH
+        tuned -> PLAN_FLOAT_DEPTH
+        resampling && deviceDepth in 16..24 -> deviceDepth
+        resampling -> PLAN_FLOAT_DEPTH
         aaudioExclusive && exclusiveSink && !bitExactSink &&
             exclusiveDepth in 16..24 && sourceDepth > exclusiveDepth -> exclusiveDepth
         else -> 0
@@ -130,8 +135,9 @@ internal fun resolveOutputPlan(
     }
 
     val tier = when {
-        !tuned && exclusiveSink && bitExactSink -> OutputTier.bitPerfect
-        !tuned && aaudioExclusive && exclusiveSink && !bitExactSink -> OutputTier.bitPerfect
+        !tuned && exclusiveSink && bitExactSink && sampleRate == 0 -> OutputTier.bitPerfect
+        !tuned && aaudioExclusive && exclusiveSink && !bitExactSink && sampleRate == 0 ->
+            OutputTier.bitPerfect
         sampleRate > 0 && sourceRate > 0 && sampleRate != sourceRate -> OutputTier.ownSrc
         decode == DecodeKind.nativeFullChain && sampleRate > 0 -> OutputTier.ownSrc
         else -> null

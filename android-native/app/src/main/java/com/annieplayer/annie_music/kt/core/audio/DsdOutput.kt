@@ -63,6 +63,7 @@ enum class DsdLevel(val bitRate: Int, val label: String) {
     dsd128(5_644_800, "DSD128"),
     dsd256(11_289_600, "DSD256"),
     dsd512(22_579_200, "DSD512"),
+    dsd1024(45_158_400, "DSD1024"),
     ;
 
     /**
@@ -190,6 +191,7 @@ fun dsdPcmLowpassNominal(level: DsdLevel?): Int = when (level) {
     DsdLevel.dsd128 -> 60_000
     DsdLevel.dsd256 -> 80_000
     DsdLevel.dsd512 -> 100_000
+    DsdLevel.dsd1024 -> 120_000
     // 档位不明（理论上走不到：DSD 的解码网格 = bitRate/8，总能反推）时取最保守那档
     null -> 40_000
 }

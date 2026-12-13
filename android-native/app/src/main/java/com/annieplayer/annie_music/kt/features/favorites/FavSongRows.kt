@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.LocalCoverThemePalette
 import com.annieplayer.annie_music.kt.widgets.ResumePlayingPill
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.rememberPlayingRowVisible
 import kotlinx.coroutines.launch
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
@@ -246,6 +248,7 @@ private fun FavActionPill(
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(AppColors.whiteA06)
+            .a11yRowLabel(label)
             .clickableRipple(onClick)
             .padding(vertical = PillsVerticalPadding),
         horizontalArrangement = Arrangement.Center,

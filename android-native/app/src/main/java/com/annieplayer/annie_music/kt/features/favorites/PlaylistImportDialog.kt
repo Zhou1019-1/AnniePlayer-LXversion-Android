@@ -25,12 +25,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.annieplayer.annie_music.kt.data.PlaylistRef
 import com.annieplayer.annie_music.kt.data.PlaylistService
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
@@ -79,6 +83,7 @@ internal fun PlaylistImportDialog(
     val trimmed = link.trim()
     val parsed = remember(trimmed) { PlaylistService.parsePlaylistUrl(trimmed) }
 
+    UnscaledContent {
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(text = "导入歌单", style = AnnieTypography.dialogTitle) },
@@ -93,6 +98,7 @@ internal fun PlaylistImportDialog(
                     if (trimmed.isEmpty()) {
                         Text(
                             text = "粘贴歌单链接或 ID",
+                            modifier = Modifier.clearAndSetSemantics { },
                             color = AppColors.white30,
                             fontSize = AppFontSize.size15,
                         )
@@ -113,7 +119,9 @@ internal fun PlaylistImportDialog(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Done,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = "歌单链接或 ID" },
                     )
                 }
                 Spacer(modifier = Modifier.height(AppSpacing.sp8))
@@ -178,4 +186,5 @@ internal fun PlaylistImportDialog(
         },
         containerColor = AppColors.surface,
     )
+    }
 }

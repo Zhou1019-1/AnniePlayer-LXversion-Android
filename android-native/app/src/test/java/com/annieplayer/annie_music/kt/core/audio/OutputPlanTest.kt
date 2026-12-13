@@ -28,6 +28,8 @@ class OutputPlanTest {
         bitPerfectGranted: Boolean = false,
         dsdTargetRate: Int = 0,
         rawPassthrough: Boolean = false,
+        deviceFixedRate: Int = 0,
+        deviceDepth: Int = 0,
         canBuild: (Int) -> Boolean = anyRate,
     ): OutputPlan = resolveOutputPlan(
         mode = mode,
@@ -47,6 +49,8 @@ class OutputPlanTest {
         bitPerfectGranted = bitPerfectGranted,
         dsdTargetRate = dsdTargetRate,
         rawPassthrough = rawPassthrough,
+        deviceFixedRate = deviceFixedRate,
+        deviceDepth = deviceDepth,
         canBuildRate = canBuild,
     )
 
@@ -208,8 +212,75 @@ class OutputPlanTest {
     }
 
     @Test
-    fun `调音模式不受 AAudio 独占影响`() {
+    fun `单率设备上 44点1k 必须如实报我方重采样`() {
         val p = plan(
+            mode = AudioOutputMode.transparent,
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            sourceRate = 44_100,
+            sourceDepth = 16,
+            deviceFixedRate = 48_000,
+            deviceDepth = 16,
+        )
+        assertEquals(48_000, p.sampleRate)
+        assertEquals(16, p.bitDepth)
+        assertEquals(OutputTier.ownSrc, p.tier)
+        assertTrue(p.didResample)
+    }
+
+    @Test
+    fun `设备声明位深未知时重采样交付 float32`() {
+        val unknown = plan(
+            mode = AudioOutputMode.transparent,
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            sourceRate = 44_100,
+            sourceDepth = 16,
+            deviceFixedRate = 48_000,
+            deviceDepth = 0,
+        )
+        assertEquals(32, unknown.bitDepth)
+    }
+
+    @Test
+    fun `不需要重采样时保持源位深不动`() {
+        val p = plan(
+            mode = AudioOutputMode.transparent,
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            sourceRate = 48_000,
+            sourceDepth = 16,
+            deviceFixedRate = 48_000,
+            deviceDepth = 16,
+        )
+        assertEquals(0, p.sampleRate)
+        assertEquals(0, p.bitDepth)
+        assertFalse(p.didResample)
+    }
+
+    @Test
+    fun `单率设备上 48k 才许报 bitPerfect`() {
+        val p = plan(
+            mode = AudioOutputMode.transparent,
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            sourceRate = 48_000,
+            sourceDepth = 16,
+            deviceFixedRate = 48_000,
+            deviceDepth = 16,
+        )
+        assertEquals(0, p.sampleRate)
+        assertEquals(0, p.bitDepth)
+        assertEquals(OutputTier.bitPerfect, p.tier)
+        assertFalse(p.didResample)
+    }
+
+    @Test
+    fun `调音模式不受 AAudio 独占影响`() {        val p = plan(
             mode = AudioOutputMode.tuned,
             nativeRate = 96_000,
             sourceRate = 44_100,
@@ -747,5 +818,56 @@ class OutputPlanTest {
         assertFalse(shouldDither(outDepth = 16, rounds = false))
         assertTrue(shouldDither(outDepth = 16, rounds = true))
         assertFalse(shouldDither(outDepth = 24, rounds = true))
+    }
+
+    @Test
+    fun `固定率设备锁到该率并标记重采样`() {
+        val p = plan(
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            bitPerfectGranted = true,
+            sourceRate = 96_000,
+            sourceDepth = 24,
+            deviceRates = listOf(48_000),
+            deviceFixedRate = 48_000,
+        )
+        assertEquals(48_000, p.sampleRate)
+        assertTrue(p.didResample)
+        assertEquals(OutputTier.ownSrc, p.tier)
+        assertEquals(PLAN_FLOAT_DEPTH, p.bitDepth)
+    }
+
+    @Test
+    fun `源率与固定率相同则保持直通`() {
+        val p = plan(
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            bitPerfectGranted = true,
+            sourceRate = 48_000,
+            sourceDepth = 24,
+            deviceRates = listOf(48_000),
+            deviceFixedRate = 48_000,
+        )
+        assertEquals(0, p.sampleRate)
+        assertFalse(p.didResample)
+        assertEquals(OutputTier.bitPerfect, p.tier)
+    }
+
+    @Test
+    fun `非固定率设备不受影响`() {
+        val p = plan(
+            route = AudioRoute.usb,
+            exclusiveSink = true,
+            bitExactSink = true,
+            bitPerfectGranted = true,
+            sourceRate = 96_000,
+            sourceDepth = 24,
+            deviceRates = listOf(44_100, 48_000, 96_000),
+            deviceFixedRate = 0,
+        )
+        assertEquals(0, p.sampleRate)
+        assertEquals(OutputTier.bitPerfect, p.tier)
     }
 }

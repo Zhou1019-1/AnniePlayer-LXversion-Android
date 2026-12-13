@@ -68,6 +68,7 @@ import com.annieplayer.annie_music.kt.data.sources.apple.findAppleArtistMotionCo
 import com.annieplayer.annie_music.kt.widgets.LatestReleaseCard
 import com.annieplayer.annie_music.kt.widgets.latestReleaseDateText
 import com.annieplayer.annie_music.kt.widgets.latestReleaseTitle
+import com.annieplayer.annie_music.kt.widgets.pageEnteredLabel
 import com.annieplayer.annie_music.kt.widgets.latestReleaseTrackCountText
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
@@ -350,6 +351,7 @@ fun LocalArtistDetailScreen(
             ) {
                 LocalDetailTopBar(
                     title = "",
+                    announceAs = pageEnteredLabel("歌手", artistName),
                     onClose = onClose,
                 )
             }
@@ -386,6 +388,7 @@ private fun LocalArtistHeroVideo(
                 videoUrl = motionCover,
                 previewUrl = heroImage.orEmpty(),
                 modifier = Modifier.fillMaxSize(),
+                label = "歌手头像",
             )
         } else if (heroImage.isNullOrEmpty()) {
             LocalArtistAvatar(

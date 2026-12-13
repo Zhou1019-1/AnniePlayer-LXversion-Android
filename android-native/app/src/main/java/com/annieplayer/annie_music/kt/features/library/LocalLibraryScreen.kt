@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
@@ -65,11 +66,13 @@ import com.annieplayer.annie_music.kt.ui.theme.ColorPalette
 import com.annieplayer.annie_music.kt.ui.theme.LocalCoverThemePalette
 import com.annieplayer.annie_music.kt.widgets.AppSheet
 import com.annieplayer.annie_music.kt.widgets.AppTopBar
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.MultiSelectHeaderActions
 import com.annieplayer.annie_music.kt.widgets.ResumePlayingPill
 import com.annieplayer.annie_music.kt.widgets.SearchBarField
 import com.annieplayer.annie_music.kt.widgets.VinylRecord
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.hideWhenPageSheetOpen
 import com.annieplayer.annie_music.kt.widgets.rememberPlayingRowVisible
 import com.annieplayer.annie_music.kt.widgets.shortScrollbar
 import kotlinx.coroutines.flow.filterNotNull
@@ -210,7 +213,8 @@ fun LocalLibraryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding(),
+                .systemBarsPadding()
+                .hideWhenPageSheetOpen(),
         ) {
             // ── 顶栏（菜单 + 大标题；标题旁不再挂角标，数量在下面的统计行里）──
             AppTopBar(
@@ -220,6 +224,15 @@ fun LocalLibraryScreen(
                     MultiSelectHeaderActions(
                         count = pickedSongs.size,
                         onClear = { selectedPaths.clear() },
+                        allSelected = visible.isNotEmpty() && selectedPaths.size == visible.size,
+                        onToggleSelectAll = {
+                            if (selectedPaths.size == visible.size) {
+                                selectedPaths.clear()
+                            } else {
+                                selectedPaths.clear()
+                                selectedPaths.addAll(visible.map { it.path })
+                            }
+                        },
                         onOpenActions = {
                             if (pickedSongs.isNotEmpty()) {
                                 uiViewModel.openMultiSelectSheet(
@@ -384,6 +397,7 @@ fun LocalLibraryScreen(
                             else -> null
                         },
                         sortLabel = st.sort.label,
+                        sortNextLabel = st.sort.next().label,
                         onSort = { libraryViewModel.cycleSort() },
                         ascending = st.sortAscending,
                         onToggleOrder = { libraryViewModel.toggleSortOrder() },
@@ -456,10 +470,7 @@ fun LocalLibraryScreen(
                                 onLongPress = if (selectedPaths.contains(meta.path)) {
                                     null
                                 } else {
-                                    {
-                                        if (!selectMode) selectMode = true
-                                        toggleSelect(meta.path)
-                                    }
+                                    { if (!selectMode) selectMode = true }
                                 },
                             )
                         }
@@ -586,6 +597,7 @@ private fun SheetAction(label: String, onClick: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(AppRadius.r10))
             .background(AppColors.primaryA12)
+            .a11yRowLabel(label)
             .clickableRipple { onClick() }
             .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp10),
     ) {
@@ -646,6 +658,7 @@ private fun LibraryEmptyState(
             modifier = Modifier
                 .clip(RoundedCornerShape(AppRadius.r10))
                 .background(AppColors.whiteA06)
+                .a11yRowLabel("重新扫描")
                 .clickableRipple { onRetry() }
                 .padding(horizontal = AppSpacing.sp20, vertical = AppSpacing.sp10),
         ) {

@@ -112,6 +112,12 @@ internal class SingerDetailCacheState {
         selectedSongs.clear()
         selectMode = false
     }
+
+    fun selectAllSongs() {
+        selectedSongs.clear()
+        selectedSongs.addAll(songs)
+        selectMode = true
+    }
 }
 
 /**

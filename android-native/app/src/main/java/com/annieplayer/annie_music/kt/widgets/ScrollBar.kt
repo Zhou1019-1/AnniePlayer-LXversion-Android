@@ -73,6 +73,7 @@ private const val ScrollBarFadeMillis = 280
  */
 @Composable
 fun Modifier.shortScrollbar(state: LazyListState, tint: Color = AppColors.white): Modifier {
+    SelectionScrollTarget(state)
     val alpha = rememberScrollBarAlpha(state.isScrollInProgress)
     return this.drawBehind {
         val info = state.layoutInfo

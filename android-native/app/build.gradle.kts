@@ -21,10 +21,10 @@ android {
 
     defaultConfig {
         applicationId = "com.annieplayer.annie_music.kt"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         // 与 Flutter 工程一致：仅打包 arm64-v8a
         ndk {
             abiFilters += "arm64-v8a"
@@ -38,6 +38,9 @@ android {
                 storePassword = signingProps.getProperty("storePassword")
                 keyAlias = signingProps.getProperty("keyAlias")
                 keyPassword = signingProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -79,7 +82,17 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests.all {
+            it.maxHeapSize = "512m"
+        }
+    }
+
     packaging {
+        resources {
+            excludes += "DebugProbesKt.bin"
+            excludes += "kotlin-tooling-metadata.json"
+        }
         jniLibs {
             // `libc++_shared.so` 有两个来源：
             //   · 本工程 CMake（NDK 27）的 STL 运行时会自动打包一份
@@ -160,6 +173,66 @@ val buildTemari = tasks.register<Exec>("buildTemari") {
 
 tasks.named("preBuild") { dependsOn(buildTemari) }
 
+val usbdacDir = rootProject.file("native/usbdac")
+val usbdacSo = file("src/main/jniLibs/arm64-v8a/libusbdac.so")
+
+val buildUsbdac = tasks.register<Exec>("buildUsbdac") {
+    group = "build"
+    description = "交叉编译 native/usbdac（Rust）→ jniLibs/arm64-v8a/libusbdac.so"
+    workingDir = usbdacDir
+    inputs.files(
+        fileTree(File(usbdacDir, "crates")) {
+            exclude("usbdac-core/LICENSE", "usbdac-core/NOTICE")
+        },
+        File(usbdacDir, "Cargo.toml"),
+        File(usbdacDir, "Cargo.lock"),
+        File(usbdacDir, "build-android.ps1"),
+        File(usbdacDir, "vendor/libusb1-sys/Cargo.toml"),
+        File(usbdacDir, "vendor/libusb1-sys/libusb/libusb/os/linux_usbfs.c"),
+    )
+    outputs.file(usbdacSo)
+    onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
+    commandLine(
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        File(usbdacDir, "build-android.ps1").absolutePath,
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildUsbdac) }
+
+val umcryptoDir = rootProject.file("native/umcrypto")
+val umcryptoSo = file("src/main/jniLibs/arm64-v8a/libumcrypto.so")
+
+val buildUmcrypto = tasks.register<Exec>("buildUmcrypto") {
+    group = "build"
+    description = "交叉编译 native/umcrypto（Rust）→ jniLibs/arm64-v8a/libumcrypto.so"
+    workingDir = umcryptoDir
+    inputs.files(
+        fileTree(File(umcryptoDir, "um_crypto")) {
+            exclude("**/target/**")
+        },
+        fileTree(File(umcryptoDir, "umcrypto-jni/src")),
+        File(umcryptoDir, "umcrypto-jni/Cargo.toml"),
+        File(umcryptoDir, "Cargo.toml"),
+        File(umcryptoDir, "Cargo.lock"),
+        File(umcryptoDir, "build-android.ps1"),
+    )
+    outputs.file(umcryptoSo)
+    onlyIf { org.gradle.internal.os.OperatingSystem.current().isWindows }
+    commandLine(
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        File(umcryptoDir, "build-android.ps1").absolutePath,
+    )
+}
+
+tasks.named("preBuild") { dependsOn(buildUmcrypto) }
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
@@ -201,8 +274,7 @@ dependencies {
     // 为什么值得换：
     //   1. 回调拉模式由 HAL 决定何时要数据，不再需要"阻塞写超时 → sleep 重试"那套；
     //   2. `onErrorAfterClose` 能接住设备拔出/被抢占（现有 `onEngineFailure` 正好对接）；
-    //   3. API 24/25 走 OpenSL ES 后端 —— 我们的 minSdk 就是 24，这是唯一能在
-    //      Android 7 上拿到低延迟轨道的路（AAudio 要 26+）。
+    //   3. `onErrorAfterClose` 之后的重开路径比手写 AAudio 短，设备被抢占时不容易卡死；
     // 明确**不期待**的收益：独占成功率（同一个 HAL profile）、硬件时钟
     //   （`getTimestamp` 在本机 100% 失败，Oboe 也拿不到）。
     //
@@ -238,6 +310,7 @@ dependencies {
     // DT_NEEDED 与符号版本（`avcodec_open2@LIBAVCODEC_62`）必须与 libav*.so 的 major 对齐，
     // 自己重写这套 JNI 不划算。改动只发生在「libav 那 7 个 so」这一层。
     implementation(files("libs/ffmpeg-kit-audio-8.1.9.jar"))
+    implementation(project(":usbdac-lib"))
     // ffmpeg-kit 的**运行时硬依赖**：`FFmpegKitConfig` 的静态初始化会直接引用
     // `com.arthenica.smartexception.java.Exceptions`，缺了它就是
     // `NoClassDefFoundError` → `FFmpegKitConfig.<clinit>` 失败 → 之后**所有**

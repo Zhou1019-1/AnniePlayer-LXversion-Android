@@ -531,6 +531,19 @@ internal object FavoriteStore {
         return keys.size
     }
 
+    /**
+     * 重排自建歌单（多选态按住左侧手柄拖动）。
+     *
+     * 传入的是**界面顺序**（最新在前），而库里 `position` 是「最老的在前」，
+     * 所以这里翻一次再写；不翻的话每次拖完松手顺序会整体颠倒。
+     */
+    fun reorderUserPlaylist(playlistId: String, displayedSongs: List<Song>) {
+        if (displayedSongs.isEmpty()) return
+        val keys = displayedSongs.asReversed().map { FavoriteKeys.online(it.platform, it.id) }
+        write { db -> db.reorderPlaylistSongs(playlistId, keys) }
+        userPlaylistsCache = null
+    }
+
     /** 测试 / 切换账号用：把内存副本丢掉，下次读库。 */
     internal fun invalidate() {
         songsCache = null

@@ -42,10 +42,13 @@ internal object Id3v2Codec : TagCodec {
             }
             bag = Id3v2Tag.decode(tag)
         }
-        // ID3v1 兜底：v2 里没有的字段才用
+        // ID3v1 兜底：v2 里没有的字段才用。
+        // **顺序不能反**：`v1.text + v2.text` 才是「v2 优先」。写反过一次，后果不只是显示旧值 ——
+        // `write()` 用 `read()` 的结果做合并基线，v1 的 30 字节截断值会被当成现有值写回 v2，
+        // 表现成「只改了流派，标题/艺术家却被换成了 ID3v1 里那份旧文本」。
         val v1 = readId3v1(file) ?: return bag
         val base = bag ?: TagBag()
-        return TagBag(base.text + v1.text, base.cover, base.extra)
+        return TagBag(v1.text + base.text, base.cover, base.extra)
     }
 
     private fun readId3v1(file: File): TagBag? {
@@ -90,11 +93,16 @@ internal object Id3v2Codec : TagCodec {
         }
 
         // ② 全量重写：新 tag + 音频（跳过旧 tag 与尾部 ID3v1）
+        // audioEnd 必须在**开写之前**单独探一次：`hasTrailingId3v1` 会把同一个 seek 指针
+        // 挪到文件尾附近，之后 `while (raf.filePointer < audioEnd)` 一次都不进循环 ——
+        // 表现是「加了个封面，文件从 700KB 变成 80KB」，音频整段丢掉。
+        val audioEnd = RandomAccessFile(file, "r").use { probe ->
+            probe.length() - if (hasTrailingId3v1(probe)) ID3V1_SIZE.toLong() else 0L
+        }
         val ok = writeAtomically(file) { out ->
             out.write(tag)
             RandomAccessFile(file, "r").use { raf ->
                 raf.seek(oldTotal)
-                val audioEnd = raf.length() - if (hasTrailingId3v1(raf)) ID3V1_SIZE.toLong() else 0L
                 val buf = ByteArray(256 * 1024)
                 while (raf.filePointer < audioEnd) {
                     val want = minOf(buf.size.toLong(), audioEnd - raf.filePointer).toInt()
@@ -115,6 +123,7 @@ internal object Id3v2Codec : TagCodec {
         return h
     }
 
+    /** 只在文件尾看 3 个字节；**不保留指针位置**，调用方要么先调完、要么自己记长度。 */
     private fun hasTrailingId3v1(raf: RandomAccessFile): Boolean {
         if (raf.length() <= ID3V1_SIZE) return false
         raf.seek(raf.length() - ID3V1_SIZE)

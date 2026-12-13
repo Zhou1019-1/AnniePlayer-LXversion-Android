@@ -31,6 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -42,7 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.core.remote.LanRemoteViewModel
 import com.annieplayer.annie_music.kt.core.remote.RemoteLibRow
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.ui.theme.AppBorder
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
@@ -102,12 +107,15 @@ fun LanRemoteLibrary(
                     ),
                     cursorBrush = SolidColor(AppColors.white),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "搜索歌名、歌手、专辑" },
                     decorationBox = { inner ->
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                             if (ui.libraryQuery.isEmpty()) {
                                 Text(
                                     text = "搜索歌名 / 歌手 / 专辑",
+                                    modifier = Modifier.clearAndSetSemantics { },
                                     color = AppColors.white24,
                                     fontSize = AppFontSize.size15,
                                 )
@@ -148,7 +156,7 @@ fun LanRemoteLibrary(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(bottom = AppSpacing.sheetBottomInset),
+                contentPadding = PaddingValues(bottom = AdaptiveLayout.sheetBottomInset()),
             ) {
                 items(ui.library, key = { row -> row.path.ifEmpty { row.title } }) { row ->
                     RemoteLibRowView(row = row, onClick = { remoteViewModel.playPath(row.path) })
@@ -174,6 +182,7 @@ private fun RemoteLibraryEmpty(query: String, onRetry: () -> Unit, modifier: Mod
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .a11yRowLabel(if (query.isBlank()) "没有歌曲，点此重试" else "没有匹配的歌曲，点此重试")
             .clickableNoRipple(onRetry),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -216,6 +225,11 @@ private fun RemoteLibRowView(row: RemoteLibRow, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .a11yRowLabel(
+                listOf(row.title, row.artist, row.album)
+                    .filter { it.isNotBlank() }
+                    .joinToString("，"),
+            )
             .clickableNoRipple(onClick)
             .drawBehind {
                 val stroke = AppBorder.thin.toPx()

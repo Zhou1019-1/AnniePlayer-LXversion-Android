@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -41,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -59,6 +59,7 @@ import com.annieplayer.annie_music.kt.data.sources.kkbox.login
 import com.annieplayer.annie_music.kt.ui.theme.AppBorder
 import androidx.compose.ui.res.painterResource
 import com.annieplayer.annie_music.kt.R
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -172,7 +173,7 @@ fun KkboxAccountSheet(
         }
     }
 
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "KKBOX 账号管理", onBack = onClose)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -199,12 +200,7 @@ fun KkboxAccountSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -214,10 +210,6 @@ fun KkboxAccountSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                // 面板必须自己**吃掉点击**：本面板是全屏的，而 Modifier.background 不参与命中测试，
-                // 一旦不吃事件，点面板空白处就会穿透到后面整屏遮罩的 onClose → 表现为「一碰就返回」。
-                // 关页只走系统返回手势（BackHandler）或标题栏关闭按钮。
-                .clickableNoRipple { }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 // MainActivity 用 adjustNothing（窗口不随键盘缩放，迷你条才不会被顶起来），
@@ -234,7 +226,7 @@ fun KkboxAccountSheet(
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = AppSpacing.sheetBottomInset),
+                        contentPadding = PaddingValues(bottom = AdaptiveLayout.sheetBottomInset()),
                     ) {
                         items(items = accounts, key = { it.id }) { item ->
                             KkboxAccountSheetItem(
@@ -492,6 +484,7 @@ private fun KkboxAccountSheetItem(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .semantics(mergeDescendants = true) { }
                     .clickableNoRipple(onSelect),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.Start,
@@ -534,7 +527,7 @@ private fun KkboxAccountSheetItem(
             ) {
                 Icon(
                     imageVector = Icons.Default.Edit,
-                    contentDescription = null,
+                    contentDescription = "编辑",
                     tint = AppColors.glyphMid,
                     modifier = Modifier.size(AppIconSize.icon20),
                 )
@@ -546,7 +539,7 @@ private fun KkboxAccountSheetItem(
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
-                    contentDescription = null,
+                    contentDescription = "删除",
                     tint = AppColors.glyphDim,
                     modifier = Modifier.size(AppIconSize.icon20),
                 )

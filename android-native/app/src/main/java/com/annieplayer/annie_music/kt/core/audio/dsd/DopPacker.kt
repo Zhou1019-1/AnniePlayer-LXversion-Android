@@ -55,7 +55,6 @@ object DopPacker {
      * @param dsd 交错源数据，`[L0,L1,R0,R1,L2,L3,R2,R3,…]`，与 DSF 的块内布局一致
      * @param frames 帧数；需要 `frames * 4` 字节输入
      * @param out 输出缓冲；需要 `frames * BYTES_PER_FRAME` 字节
-     * @param markerHigh 本块第一帧用 `MARKER_B`（配合上一块最后一帧用 A 时传 false）
      * @return 写入的字节数；输入或输出不够时返回 **-1** 且不写
      */
     fun pack(
@@ -64,7 +63,6 @@ object DopPacker {
         frames: Int,
         out: ByteArray,
         outOffset: Int,
-        markerHigh: Boolean,
     ): Int {
         val needIn = frames * DSD_BYTES_PER_FRAME * 2
         val needOut = frames * BYTES_PER_FRAME
@@ -72,23 +70,17 @@ object DopPacker {
 
         var si = dsdOffset
         var oi = outOffset
-        var high = markerHigh
+        var marker = MARKER_A
         for (n in 0 until frames) {
-            out[oi + 2] = if (high) MARKER_B.toByte() else MARKER_A.toByte()
-            // 输入是**字节交错** [L0,R0,L1,R1]（见 native-ffmpeg-demux.cpp 的 rawDsd 分支：
-            // 它把两个声道的 block 按字节并排吐出来），不是 DSF 文件里的「每声道 2 字节」块。
-            //
-            // 左声道两字节 = L0(si) / L1(si+2)，时间上先出现的是 L0 → 进高 8 位 →
-            // 小端存储的第二个字节；L1 落最低字节。
+            out[oi + 2] = marker.toByte()
             out[oi] = dsd[si + 2]
             out[oi + 1] = dsd[si]
-            out[oi + 5] = if (high) MARKER_B.toByte() else MARKER_A.toByte()
-            // 右声道两字节 = R0(si+1) / R1(si+3)
+            out[oi + 5] = marker.toByte()
             out[oi + 3] = dsd[si + 3]
             out[oi + 4] = dsd[si + 1]
+            marker = marker xor 0xFF
             si += 4
             oi += BYTES_PER_FRAME
-            high = !high
         }
         return needOut
     }

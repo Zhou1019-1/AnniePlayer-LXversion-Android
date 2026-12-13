@@ -62,7 +62,12 @@ fun SegmentedPill(
                 modifier = Modifier
                     .clip(RoundedCornerShape(AppRadius.pill))
                     .background(bg)
-                    .clickableRipple { if (!selected) onSelect(index) }
+                    .selectableSegment(
+                        label = label,
+                        isSelected = selected,
+                        onClick = { if (!selected) onSelect(index) },
+                        withRipple = true,
+                    )
                     .padding(horizontal = AppSpacing.sp14, vertical = AppSpacing.sp6),
                 contentAlignment = Alignment.Center,
             ) {

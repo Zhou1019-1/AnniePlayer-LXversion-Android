@@ -15,6 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
@@ -41,6 +43,7 @@ internal fun DetailPlayAllPill(
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(bg)
+            .a11yRowLabel("播放")
             .then(clickModifier)
             .padding(horizontal = AppSpacing.sp24, vertical = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,
@@ -67,18 +70,22 @@ internal fun DetailRoundIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    label: String? = null,
     content: @Composable (Color) -> Unit,
 ) {
     val tint = if (enabled) AppColors.white else AppColors.glyphDim
     val bg = if (enabled) AppColors.whiteA06 else AppColors.whiteA03
     val clickModifier = if (enabled) Modifier.clickableRipple(onClick) else Modifier
+    val desc = label
+    val labelModifier = if (desc != null) Modifier.semantics { contentDescription = desc } else Modifier
 
     Box(
         modifier = modifier
             .size(AppIconSize.icon40)
             .clip(CircleShape)
             .background(bg)
-            .then(clickModifier),
+            .then(clickModifier)
+            .then(labelModifier),
         contentAlignment = Alignment.Center,
     ) {
         content(tint)
@@ -101,7 +108,12 @@ internal fun DetailHeartButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    DetailRoundIconButton(onClick = onClick, modifier = modifier, enabled = enabled) { tint ->
+    DetailRoundIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        label = if (selected) "取消收藏" else "收藏",
+    ) { tint ->
         HeartGlyph(
             modifier = Modifier.size(AppIconSize.icon20),
             tint = if (selected) AppColors.heart else tint,

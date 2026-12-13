@@ -38,6 +38,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +66,7 @@ import com.annieplayer.annie_music.kt.ui.theme.LocalAmbientCoverUrl
 import com.annieplayer.annie_music.kt.ui.theme.LocalCoverThemePalette
 import com.annieplayer.annie_music.kt.widgets.CoverPaletteBackdrop
 import com.annieplayer.annie_music.kt.widgets.DetailTopBar
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.SelectCheckBox
 import com.annieplayer.annie_music.kt.widgets.MusicNoteGlyph
 import com.annieplayer.annie_music.kt.widgets.SongRowActions
@@ -69,7 +74,10 @@ import com.annieplayer.annie_music.kt.widgets.SongRowCoverArt
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 import com.annieplayer.annie_music.kt.widgets.combinedClickableRipple
+import com.annieplayer.annie_music.kt.widgets.songRowA11yLabel
 import com.annieplayer.annie_music.kt.widgets.playingRowBackground
+import com.annieplayer.annie_music.kt.widgets.rememberSelectionRow
+import com.annieplayer.annie_music.kt.widgets.selectionEntryBounds
 import kotlinx.coroutines.launch
 
 /**
@@ -200,12 +208,15 @@ internal fun LocalDetailTopBar(
      * 三页要求整体黑白，所以由它们显式传白色，避免为了三页去改所有详情页。
      */
     accent: Color = AppColors.primary,
+    /** 进页播报的整句；`null` 时退回「已打开[title]」。见 `DetailTopBar.announceAs` */
+    announceAs: String? = null,
 ) {
     DetailTopBar(
         onClose = onClose,
         modifier = modifier,
         title = title,
         count = count,
+        announceAs = announceAs,
         topInset = false,
         endPadding = AppSpacing.sp12,
         blockTouches = false,
@@ -213,6 +224,7 @@ internal fun LocalDetailTopBar(
             if (actionSecondary != null && onActionSecondary != null) {
                 Box(
                     modifier = Modifier
+                        .a11yRowLabel(actionSecondary)
                         .clickableRipple(onActionSecondary)
                         .padding(AppSpacing.sp4),
                 ) {
@@ -320,6 +332,7 @@ internal fun rememberSortPreference(
 internal fun LocalSortRow(
     hint: String,
     sortLabel: String,
+    sortNextLabel: String,
     onCycleSort: () -> Unit,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
@@ -343,11 +356,16 @@ internal fun LocalSortRow(
             modifier = Modifier
                 .clip(RoundedCornerShape(AppRadius.r6))
                 .clickableRipple { onCycleSort() }
+                .semantics {
+                    contentDescription = "排序方式"
+                    stateDescription = "$sortLabel，点按切换为$sortNextLabel"
+                }
                 .padding(horizontal = AppSpacing.sp8, vertical = AppSpacing.sp4),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = "排序 · $sortLabel",
+                modifier = Modifier.clearAndSetSemantics { },
                 color = AppColors.textSecondary,
                 fontSize = AppFontSize.xs,
             )
@@ -362,17 +380,23 @@ internal fun LocalOrderToggle(ascending: Boolean, onToggle: () -> Unit) {
         modifier = Modifier
             .clip(RoundedCornerShape(AppRadius.r6))
             .clickableRipple { onToggle() }
+            .semantics {
+                contentDescription = "排序方向"
+                stateDescription = if (ascending) "升序，点按切换为降序" else "降序，点按切换为升序"
+            }
             .padding(horizontal = AppSpacing.sp8, vertical = AppSpacing.sp4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = if (ascending) "↑" else "↓",
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textSecondary,
             fontSize = AppFontSize.xs,
         )
         Spacer(modifier = Modifier.width(AppSpacing.sp2))
         Text(
             text = if (ascending) "升序" else "降序",
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textSecondary,
             fontSize = AppFontSize.xs,
         )
@@ -395,6 +419,7 @@ internal fun LocalSectionHeader(title: String, onSeeAll: (() -> Unit)? = null) {
         Row(
             modifier = Modifier
                 .weight(1f, fill = false)
+                .then(if (onSeeAll != null) Modifier.a11yRowLabel("$title，查看全部") else Modifier)
                 .then(if (onSeeAll != null) Modifier.clickableRipple(onSeeAll) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -483,9 +508,11 @@ internal fun LocalSongRow(
     onToggleSelect: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
+    val selection = rememberSelectionRow(selectionMode, selected) { onToggleSelect?.invoke() }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .selectionEntryBounds(selection.entry)
             .then(
                 when {
                     isActive -> {
@@ -505,8 +532,20 @@ internal fun LocalSongRow(
             modifier = Modifier
                 .weight(1f)
                 .height(AppSize.detailRowHeight)
+                .semantics {
+                    contentDescription = songRowA11yLabel(
+                        title = meta.title.ifBlank { meta.file.nameWithoutExtension },
+                        artist = meta.artistDisplay,
+                        album = if (showAlbum) meta.album else null,
+                        index = if (showIndex) index else null,
+                        extra = meta.metaLine,
+                        playing = isActive,
+                        selecting = selectionMode,
+                        selected = selected,
+                    )
+                }
                 .combinedClickableRipple(
-                    onClick = { if (selectionMode) onToggleSelect?.invoke() else onPlay() },
+                    onClick = { if (selectionMode) selection.tap() else onPlay() },
                     onLongClick = onLongPress,
                 )
                 .padding(
@@ -519,7 +558,7 @@ internal fun LocalSongRow(
         ) {
             if (showIndex) {
                 Box(
-                    modifier = Modifier.width(AppSpacing.sp28),
+                    modifier = Modifier.width(AppSpacing.sp28).clearAndSetSemantics { },
                     contentAlignment = Alignment.Center,
                 ) {
                     // 序号列在两种模式下**语义不变**：多选只有一个入口，就是行尾的勾选框
@@ -558,7 +597,7 @@ internal fun LocalSongRow(
                 Spacer(modifier = Modifier.width(AppSpacing.sp10))
             }
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).clearAndSetSemantics { },
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.Start,
             ) {
@@ -591,7 +630,7 @@ internal fun LocalSongRow(
         // 常态 = ♥ · ⋮（收藏状态由宿主经 [LocalSongLike] 注入）
         val toggle = onToggleSelect
         if (selectionMode && toggle != null) {
-            SelectCheckBox(checked = selected, onToggle = toggle)
+            SelectCheckBox(label = meta.title, checked = selected, onToggle = toggle)
         } else {
             SongRowActions(song = meta.toSong(), onMore = onMore)
         }

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
@@ -37,6 +38,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
  */
 @Composable
 fun FollowSourceNoticeDialog(onDismiss: () -> Unit) {
+    UnscaledContent {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -115,6 +117,7 @@ fun FollowSourceNoticeDialog(onDismiss: () -> Unit) {
                 }
             }
         }
+    }
     }
 }
 

@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.annieplayer.annie_music.kt.R
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
@@ -63,6 +65,8 @@ fun ContactModal(
 ) {
     if (!visible) return
 
+    OverlayShell(visible = visible, title = "联系方式", onBack = onClose)
+
     var previewRes by remember { mutableStateOf<Int?>(null) }
 
     BackHandler {
@@ -76,12 +80,11 @@ fun ContactModal(
     Box(modifier = modifier.fillMaxSize()) {
         // 遮罩（对齐 Dart rgba(0,0,0,0.6)）
         // 遮罩：只吞点击，**不关闭**（退出只走返回手势 / 卡片里的「关闭」按钮）
-        // `clickableNoRipple` 必须保留：吃掉触摸、阻止点击穿透到下层页面。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(AppColors.scrim60)
-                .clickableNoRipple { },
+                .swallowTouches().blockTouches(),
         )
 
         // 居中卡片（吞掉卡片内空白点击，避免误触遮罩关闭）
@@ -90,7 +93,6 @@ fun ContactModal(
                 .align(Alignment.Center)
                 .fillMaxWidth(0.88f)
                 .background(AppColors.modalPanel, RoundedCornerShape(AppRadius.r20))
-                .clickableNoRipple {}
                 .padding(horizontal = AppSpacing.sp28, vertical = AppSpacing.sp40),
         ) {
             Column(
@@ -153,7 +155,8 @@ fun ContactModal(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(AppColors.scrim92)
-                    .clickableNoRipple { previewRes = null },
+                    .clickableNoRipple { previewRes = null }
+                    .semantics { contentDescription = "关闭预览" },
             ) {
                 Box(
                     modifier = Modifier
@@ -180,7 +183,7 @@ fun ContactModal(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = null,
+                        contentDescription = "关闭预览",
                         tint = AppColors.white,
                         modifier = Modifier.size(AppIconSize.icon28),
                     )

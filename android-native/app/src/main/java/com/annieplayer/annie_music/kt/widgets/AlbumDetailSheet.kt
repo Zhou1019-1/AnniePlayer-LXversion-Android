@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -536,6 +537,7 @@ private fun AlbumDetailContent(
                 DetailTopBar(
                     onClose = { requestClose() },
                     loading = st.loading,
+                    announceAs = pageEnteredLabel("专辑", data.name),
                     actions = if (st.songs.isNotEmpty()) {
                         {
                             SelectModeActions(
@@ -559,6 +561,7 @@ private fun AlbumDetailContent(
                         onClose = { requestClose() },
                         loading = st.loading,
                         topInset = false,
+                        announceAs = pageEnteredLabel("专辑", data.name),
                         actions = if (st.songs.isNotEmpty()) {
                             {
                                 SelectModeActions(
@@ -957,6 +960,7 @@ private fun AlbumMotionHeroVideo(
         cover = data.cover,
         tallCover = st.tallCover.ifEmpty { data.cover },
         motionCover = st.motionCover,
+        label = "专辑封面",
     )
 }
 
@@ -1090,6 +1094,7 @@ private fun AlbumHeroActions(
             DetailRoundIconButton(
                 onClick = onBatch,
                 enabled = st.selectedIds.isNotEmpty(),
+                label = "下载所选",
             ) { tint ->
                 DownloadIconPlaceholder(
                     modifier = Modifier.size(AppIconSize.icon20),
@@ -1177,6 +1182,7 @@ private fun AlbumMotionHeroActions(
             DetailRoundIconButton(
                 onClick = onBatch,
                 enabled = st.selectedIds.isNotEmpty(),
+                label = "下载所选",
             ) { tint ->
                 DownloadIconPlaceholder(
                     modifier = Modifier.size(AppIconSize.icon20),
@@ -1212,10 +1218,12 @@ private fun AlbumDetailSongRow(
     onDownload: (AlbumSong) -> Unit,
     onToggle: (String) -> Unit,
 ) {
+    val selection = rememberSelectionRow(selectMode, selected) { onToggle(song.id) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(AppSize.detailRowHeight)
+            .selectionEntryBounds(selection.entry)
             // 正在播放 → 主色氛围底 + 左侧主色条；否则选中态浅高亮
             .then(
                 when {
@@ -1224,12 +1232,22 @@ private fun AlbumDetailSongRow(
                     else -> Modifier
                 },
             )
-            .clickableNoRipple { if (selectMode) onToggle(song.id) else onPlay(song) }
+            .semantics {
+                contentDescription = songRowA11yLabel(
+                    title = song.name,
+                    artist = song.artistName,
+                    index = index,
+                    playing = isPlaying,
+                    selecting = selectMode,
+                    selected = selected,
+                )
+            }
+            .clickableNoRipple { if (selectMode) selection.tap() else onPlay(song) }
             .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp10),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.width(AppSpacing.sp28),
+            modifier = Modifier.width(AppSpacing.sp28).clearAndSetSemantics { },
             contentAlignment = Alignment.Center,
         ) {
             if (isPlaying) {
@@ -1246,7 +1264,7 @@ private fun AlbumDetailSongRow(
         }
         Spacer(modifier = Modifier.width(AppSpacing.sp10))
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clearAndSetSemantics { },
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.Start,
         ) {
@@ -1270,6 +1288,7 @@ private fun AlbumDetailSongRow(
         // 行尾槽位只有两种内容：多选态 = 勾选框，常态 = 任务徽标 / ⋮（二者不会同时出现）
         if (selectMode) {
             SelectCheckBox(
+                label = song.name,
                 checked = selected,
                 onToggle = { onToggle(song.id) },
             )

@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableLongState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +37,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,10 +107,15 @@ data class DropdownOption(
 )
 
 /**
- * 页面级的下拉状态：**打开的是谁** + 防抖 + 返回处理。
+ * 页面级的下拉状态：**同一时刻打开的是谁** + 防抖。
  *
  * 必须由页面持有（`rememberDropdownController()`），不能放在每一行自己身上 ——
- * 否则页面级的返回处理器不知道有下拉开着，返回会把整页关掉。
+ * 一行一个状态的话，两行可以同时展开，而且页面关掉再进来还留着上一次的展开项。
+ *
+ * 返回手势**不在这里**：`DropdownPopup` 自己注册了 `BackHandler(enabled = expanded)`，
+ * 展开时必然先吃掉一次返回。以前把这件事摊给每个页面（页面得写
+ * `if (!dropdown.handleBack()) onClose()`），结果搜索页漏了、只有设置页和 DSD 页有，
+ * 表现就是「下拉开着按返回，整个页面被关掉」。
  */
 class DropdownController internal constructor(
     val openKey: MutableState<String?>,
@@ -121,23 +134,6 @@ class DropdownController internal constructor(
         openKey.value = null
     }
 
-    /**
-     * 返回时的处理。返回 `true` = 这次返回已被消费，调用方**不要**再关页面。
-     *
-     * 三种情况：
-     * - 下拉开着 → 只收下拉；
-     * - 下拉刚被"手势的边缘触摸"关掉（<400ms）→ **吃掉这次返回**，页面留着；
-     * - 其余 → `false`，调用方照常关页。
-     */
-    fun handleBack(): Boolean {
-        if (openKey.value != null) {
-            openKey.value = null
-            return true
-        }
-        val since = android.os.SystemClock.uptimeMillis() - lastToggleAtMs.longValue
-        return since < 400
-    }
-
     /** 页面关闭时清空（下拉开着的时候关页，下次进来不该还开着） */
     fun reset() {
         openKey.value = null
@@ -148,7 +144,24 @@ class DropdownController internal constructor(
 fun rememberDropdownController(): DropdownController {
     val open = remember { mutableStateOf<String?>(null) }
     val lastToggleAt = remember { mutableLongStateOf(0L) }
-    return remember(open, lastToggleAt) { DropdownController(open, lastToggleAt) }
+    val controller = remember(open, lastToggleAt) { DropdownController(open, lastToggleAt) }
+    OnDropdownDismissRequest { controller.dismiss() }
+    return controller
+}
+
+private val dropdownDismissSignal = mutableStateOf(0)
+
+fun requestDismissAllDropdowns() {
+    dropdownDismissSignal.value++
+}
+
+@Composable
+fun OnDropdownDismissRequest(onDismiss: () -> Unit) {
+    val signal = dropdownDismissSignal.value
+    val latest = rememberUpdatedState(onDismiss)
+    LaunchedEffect(signal) {
+        if (signal > 0) latest.value()
+    }
 }
 
 /**
@@ -185,6 +198,10 @@ fun DropdownSelectRow(
                     if (locked) Modifier
                     else Modifier.clickableNoRipple { controller.toggle(selectKey) },
                 )
+                .semantics {
+                    contentDescription = dropdownRowLabel(label, value)
+                    if (isOpen) stateDescription = ExpandedStateOn
+                }
                 .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp14),
             verticalArrangement = Arrangement.Center,
         ) {
@@ -195,6 +212,7 @@ fun DropdownSelectRow(
                 ) {
                     Text(
                         text = label,
+                        modifier = Modifier.clearAndSetSemantics { },
                         color = if (locked) AppColors.textDisabled else AppColors.textPrimary,
                         fontSize = AppFontSize.size15,
                         fontWeight = FontWeight.Medium,
@@ -204,6 +222,7 @@ fun DropdownSelectRow(
                         Box(
                             modifier = Modifier
                                 .clickableNoRipple(onInfo)
+                                .semantics { contentDescription = "说明" }
                                 .padding(AppSpacing.sp2),
                         ) {
                             InfoGlyph(
@@ -223,6 +242,7 @@ fun DropdownSelectRow(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
+                            .clearAndSetSemantics { }
                             .width(DropdownValueWidth)
                             .background(
                                 if (locked) AppColors.whiteA05 else AppColors.whiteA15,
@@ -238,6 +258,7 @@ fun DropdownSelectRow(
                             anchorHeightPx = valueSize.height,
                             panelWidth = DropdownValueWidth + AppSpacing.sp8 + AppIconSize.icon16,
                             anchorStartPx = 0,
+                            a11yTitle = "$label 选项",
                         ) {
                             for (option in options) {
                                 DropdownOptionRow(option) { controller.dismiss() }
@@ -275,6 +296,7 @@ fun DropdownSelectRow(
                 Spacer(modifier = Modifier.height(AppSpacing.sp4))
                 Text(
                     text = subtitle,
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = AppColors.textTertiary,
                     fontSize = AppFontSize.sm,
                     lineHeight = 18.sp,
@@ -310,6 +332,7 @@ fun InfoGlyph(tint: Color, modifier: Modifier = Modifier) {
 
 /** 浮层里的一个候选行；选中项用主色高亮 + 左侧竖条。 */@Composable
 fun DropdownOptionRow(option: DropdownOption, onPicked: () -> Unit) {
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -325,15 +348,15 @@ fun DropdownOptionRow(option: DropdownOption, onPicked: () -> Unit) {
                     cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
                 )
             }
-            .then(
-                if (option.enabled) {
-                    Modifier.clickableNoRipple {
-                        option.onSelect()
-                        onPicked()
-                    }
-                } else {
-                    Modifier
+            .selectableSegment(
+                label = option.label,
+                isSelected = option.selected,
+                onClick = {
+                    option.onSelect()
+                    view.announceForAccessibility("已选中 ${option.label}")
+                    onPicked()
                 },
+                enabled = option.enabled,
             )
             .padding(horizontal = AppSpacing.sp14, vertical = AppSpacing.sp12),
         verticalAlignment = Alignment.CenterVertically,

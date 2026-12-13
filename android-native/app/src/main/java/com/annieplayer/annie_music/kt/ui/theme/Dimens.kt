@@ -41,19 +41,6 @@ object AppSpacing {
 
     // ---- 语义化内边距 ----
 
-    /**
-     * 底部浮层为常驻底栏预留的高度（[AppSize.bottomBarHeight] 60 + 8dp 呼吸）。
-     *
-     * **不是 Flutter 的 100dp。** 那个值是给旧迷你播放条（约 92dp）留的，Android 侧改成常驻
-     * 底栏之后，栏体只有 60dp，且底栏的系统导航 inset 是内置在栏体里的 —— 浮层这边
-     * [AppSheet] 又已经做了 `navigationBarsPadding()`。两边都没有 inset 了，再按 100 留，
-     * 内容与底栏之间就会多出 32dp 的死空白（真机上表现为「面板底部空了一大块」）。
-     *
-     * 推导：内容底边 = navInset + 本值；底栏顶边 = navInset + 60 → 净空 8dp。
-     * 改这个值要同步检查 `searchListBottomInset` 的注释。
-     */
-    val sheetBottomInset = 68.dp
-
     /** 列表底部预留（Flutter: `EdgeInsets.only(bottom: 120)`） */
     val listBottomInset = 120.dp
 
@@ -215,6 +202,12 @@ object AppSize {
 
     /** 底栏 tab 选中胶囊的边长（纯视觉，小于命中区） */
     val bottomBarTabPillSize = 40.dp
+
+    val baseWidth = 363.dp
+
+    val baseHeight = 800.dp
+
+    val bottomBarMaxWidth = 305.dp
 
     // ---- 底栏「本地曲库」态中键迷你播放器（Android-only 设计，复用旧迷你条组件）----
 

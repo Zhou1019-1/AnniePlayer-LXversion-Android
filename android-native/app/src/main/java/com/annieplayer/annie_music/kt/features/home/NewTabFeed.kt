@@ -23,6 +23,7 @@ import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,7 +38,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,8 +58,10 @@ import com.annieplayer.annie_music.kt.data.sources.home.NewTabTrackRows
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.DetailChevronRight
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.SkeletonLoader
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.songRowA11yLabel
 
 private val NewTabSidePadding = 16.dp
 private val NewTabItemGap = 10.dp
@@ -70,6 +79,7 @@ private val NewTabTrackCover = 48.dp
 private val NewTabTrackPadV = 4.dp
 private val NewTabHeroInset = 58.dp
 private const val NewTabColumns = 2
+private const val NewTabArtistColumns = 3
 private const val NewTabHeroAspect = 1.4545f
 private const val NewTabTitleSize = 15f
 private const val NewTabSubtitleSize = 15f
@@ -121,7 +131,7 @@ fun NewTabFeed(
 }
 
 @Composable
-private fun NewTabSectionBlock(
+internal fun NewTabSectionBlock(
     section: NewTabSection,
     currentSongId: String?,
     onPlaySong: (Song, List<Song>) -> Unit,
@@ -148,7 +158,7 @@ private fun NewTabSectionBlock(
                 onHeaderClick = headerClick,
             )
 
-            NewTabSectionKind.Cards -> NewTabCardShelf(
+            NewTabSectionKind.Cards, NewTabSectionKind.Artists -> NewTabCardShelf(
                 section = section,
                 onOpenTarget = onOpenTarget,
                 onHeaderClick = headerClick,
@@ -171,6 +181,7 @@ internal fun NewTabSectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (onClick != null) Modifier.a11yRowLabel("$title，查看全部") else Modifier)
             .then(if (onClick != null) Modifier.clickableRipple(onClick) else Modifier)
             .padding(
                 start = NewTabSidePadding,
@@ -239,6 +250,11 @@ private fun NewTabHeroRow(
 
 @Composable
 private fun NewTabHeroCard(item: NewTabItem, width: Dp, onClick: () -> Unit) {
+    val heroLabel = buildString {
+        if (item.eyebrow.isNotEmpty()) append(item.eyebrow).append("，")
+        append(item.title)
+        if (item.subtitle.isNotEmpty()) append("，").append(item.subtitle)
+    }
     Column(modifier = Modifier.width(width)) {
         if (item.eyebrow.isNotEmpty()) {
             Text(
@@ -273,7 +289,11 @@ private fun NewTabHeroCard(item: NewTabItem, width: Dp, onClick: () -> Unit) {
                 .aspectRatio(NewTabHeroAspect)
                 .clip(RoundedCornerShape(NewTabCoverRadiusL))
                 .background(AppColors.whiteA03)
-                .clickableRipple(onClick),
+                .clickableRipple(onClick)
+                .semantics {
+                    contentDescription = heroLabel
+                    role = Role.Button
+                },
         ) {
             NewTabCover(url = item.cover, placeholderSize = 40.sp)
             Box(
@@ -298,6 +318,7 @@ private fun NewTabHeroCard(item: NewTabItem, width: Dp, onClick: () -> Unit) {
                         .padding(NewTabSidePadding)
                         .clip(RoundedCornerShape(percent = 50))
                         .background(Color(0x66000000))
+                        .clearAndSetSemantics { }
                         .padding(horizontal = AppSpacing.sp8, vertical = AppSpacing.sp4),
                 )
             }
@@ -330,8 +351,13 @@ private fun NewTabCardShelf(
             onClick = onHeaderClick,
         )
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val columns = if (section.items.firstOrNull()?.circle == true) {
+                NewTabArtistColumns
+            } else {
+                NewTabColumns
+            }
             val cardWidth = (maxWidth - NewTabSidePadding * 2 - NewTabPeek -
-                NewTabItemGap * (NewTabColumns - 1)) / NewTabColumns
+                NewTabItemGap * (columns - 1)) / columns
             if (section.expanded) {
                 val columns = section.items.chunked(2)
                 LazyRow(
@@ -374,13 +400,14 @@ internal fun NewTabSquareCard(item: NewTabItem, width: Dp?, onClick: () -> Unit)
         modifier = Modifier
             .then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth())
             .padding(bottom = NewTabCardBottom)
+            .a11yRowLabel(if (item.subtitle.isBlank()) item.title else "${item.title}，${item.subtitle}")
             .clickableRipple(onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(NewTabCoverRadiusM))
+                .clip(if (item.circle) CircleShape else RoundedCornerShape(NewTabCoverRadiusM))
                 .background(AppColors.whiteA03),
         ) {
             NewTabCover(url = item.cover, placeholderSize = 28.sp)
@@ -390,8 +417,10 @@ internal fun NewTabSquareCard(item: NewTabItem, width: Dp?, onClick: () -> Unit)
             text = item.title,
             color = AppColors.white,
             fontSize = NewTabTitleSize.sp,
-            maxLines = 1,
+            textAlign = if (item.circle) TextAlign.Center else TextAlign.Start,
+            maxLines = if (item.circle) 2 else 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
         )
         if (item.subtitle.isNotEmpty()) {
             Text(
@@ -470,6 +499,14 @@ internal fun NewTabTrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .semantics {
+                    contentDescription = songRowA11yLabel(
+                        title = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        playing = isActive,
+                    )
+                }
                 .clickableRipple(onPlay)
                 .padding(
                     start = startPadding,
@@ -489,7 +526,7 @@ internal fun NewTabTrackRow(
                 NewTabCover(url = song.cover, placeholderSize = 18.sp)
             }
             Spacer(modifier = Modifier.width(AppSpacing.sp16))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).clearAndSetSemantics { }) {
                 Text(
                     text = song.title,
                     color = if (isActive) AppColors.playingGray else AppColors.white,
@@ -511,11 +548,13 @@ internal fun NewTabTrackRow(
             Box(
                 modifier = Modifier
                     .size(AppSpacing.sp44)
-                    .clickableRipple(onMore),
+                    .clickableRipple(onMore)
+                    .semantics { contentDescription = "歌曲操作" },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "⋮",
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = AppColors.textSecondary,
                     fontSize = 18.sp,
                 )

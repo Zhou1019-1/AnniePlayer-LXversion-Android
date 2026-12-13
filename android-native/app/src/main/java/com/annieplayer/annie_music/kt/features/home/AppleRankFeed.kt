@@ -29,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -235,6 +238,7 @@ internal fun AppleChartEntryRow(
                 Box(
                     modifier = Modifier
                         .size(AppSpacing.sp44)
+                        .clearAndSetSemantics { contentDescription = "歌曲操作" }
                         .clickableRipple { onMore(song) },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -267,6 +271,13 @@ private fun AppleChartRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickableRipple(onClick)
+                .semantics {
+                    contentDescription = buildString {
+                        if (rank != null) append("第 ").append(rank).append(" 名，")
+                        append(title)
+                        if (subtitle.isNotEmpty()) append("，").append(subtitle)
+                    }
+                }
                 .padding(
                     start = AppleChartSidePadding,
                     end = AppleChartSidePadding,
@@ -290,6 +301,7 @@ private fun AppleChartRow(
                 ) {
                     Text(
                         text = rank.toString(),
+                        modifier = Modifier.clearAndSetSemantics { },
                         color = AppColors.white,
                         fontSize = AppleChartRankSize.sp,
                         fontWeight = FontWeight.Bold,
@@ -312,6 +324,7 @@ private fun AppleChartRow(
             ) {
                 Text(
                     text = title,
+                    modifier = Modifier.clearAndSetSemantics { },
                     color = titleColor,
                     fontSize = AppleChartTitleSize.sp,
                     maxLines = 1,
@@ -320,6 +333,7 @@ private fun AppleChartRow(
                 if (subtitle.isNotEmpty()) {
                     Text(
                         text = subtitle,
+                        modifier = Modifier.clearAndSetSemantics { },
                         color = AppColors.textSecondary,
                         fontSize = AppleChartSubtitleSize.sp,
                         lineHeight = 14.sp,

@@ -65,6 +65,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -176,21 +178,25 @@ fun LanRemotePlaying(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                RemoteIconButton(size = 56.dp, onClick = remoteViewModel::previous) {
+                RemoteIconButton(size = 56.dp, label = "上一首", onClick = remoteViewModel::previous) {
                     RemoteSkipGlyph(
                         forward = false,
                         tint = AppColors.white,
                         modifier = Modifier.size(RemoteSkipGlyphSize),
                     )
                 }
-                RemoteIconButton(size = RemoteTransportHeight, onClick = remoteViewModel::togglePlay) {
+                RemoteIconButton(
+                    size = RemoteTransportHeight,
+                    label = if (now.playing) "暂停" else "播放",
+                    onClick = remoteViewModel::togglePlay,
+                ) {
                     RemotePlayPauseGlyph(
                         playing = now.playing,
                         tint = AppColors.white,
                         modifier = Modifier.size(RemotePlayGlyphSize),
                     )
                 }
-                RemoteIconButton(size = 56.dp, onClick = remoteViewModel::next) {
+                RemoteIconButton(size = 56.dp, label = "下一首", onClick = remoteViewModel::next) {
                     RemoteSkipGlyph(
                         forward = true,
                         tint = AppColors.white,
@@ -623,7 +629,12 @@ private fun RemoteVolumeBar(volume: Double, onVolume: (Double) -> Unit, modifier
 }
 
 @Composable
-private fun RemoteIconButton(size: Dp, onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun RemoteIconButton(
+    size: Dp,
+    label: String,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val alpha by animateFloatAsState(
@@ -649,7 +660,8 @@ private fun RemoteIconButton(size: Dp, onClick: () -> Unit, content: @Composable
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
-            ),
+            )
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         content()

@@ -74,7 +74,7 @@ suspend fun getQQPlaylist(playlistId: String): Playlist? {
         creator = first.creator,
         cover = first.cover,
         platform = MusicPlatform.qq,
-        songs = allSongs,
+        songs = enrichQQQualities(allSongs),
         songCount = allSongs.size,
     )
 }

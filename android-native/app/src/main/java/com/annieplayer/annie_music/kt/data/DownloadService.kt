@@ -7,6 +7,7 @@ import android.util.Log
 import com.annieplayer.annie_music.kt.core.platform.DownloadSink
 import com.annieplayer.annie_music.kt.core.platform.FileDownloadSink
 import com.annieplayer.annie_music.kt.core.platform.MediaStoreScan
+import com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoStreams
 import com.annieplayer.annie_music.kt.core.state.MoreSettings
 import com.annieplayer.annie_music.kt.core.util.LyricLine
 import com.annieplayer.annie_music.kt.core.util.lrcTimeOfMs
@@ -412,50 +413,55 @@ object DownloadService {
             call.execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("Download failed: ${resp.code}")
                 val body = resp.body ?: throw IOException("Download failed")
-                val total = body.contentLength()
-                val input = BufferedInputStream(body.byteStream(), COPY_BUFFER)
-                val head = _readUpTo(input, StreamTag.PEEK)
-                if (head.isEmpty()) throw IOException("Download failed: 内容为空")
-
-                val ext = StreamTag.extensionOf(head) ?: requestedExt
-                val bag = bagOf(cover())
-                // 先问一句「能不能流式」。不能就在**还没写任何东西**的时候收手，
-                // 交给落盘路径 —— 这样不会留下一个写了一半的 MediaStore 条目。
-                if (!StreamTag.canStream(head, total, bag)) return@use null
-
-                val sink = openDownloadSink(baseName + ext)
-                    ?: throw IOException("无法创建下载目标")
+                val wrapped = UmCryptoStreams.wrap(downloadUrl, body.byteStream(), body.contentLength(), _chromeUa)
                 try {
-                    val out = BufferedOutputStream(sink.output, COPY_BUFFER)
-                    var lastPct = -1
-                    val outcome = StreamTag.write(
-                        head = head,
-                        rest = input,
-                        contentLength = total,
-                        bag = bag,
-                        out = out,
-                        onBytes = { consumed ->
-                            if (total > 0) {
-                                val pct = ((consumed * 100) / total).toInt()
-                                if (pct != lastPct && pct < 100) {
-                                    lastPct = pct
-                                    onProgress(0.02 + 0.93 * consumed.toDouble() / total)
+                    val total = wrapped.plainLength
+                    val input = BufferedInputStream(wrapped.stream, COPY_BUFFER)
+                    val head = _readUpTo(input, StreamTag.PEEK)
+                    if (head.isEmpty()) throw IOException("Download failed: 内容为空")
+
+                    val ext = StreamTag.extensionOf(head) ?: requestedExt
+                    val bag = bagOf(cover())
+                    // 先问一句「能不能流式」。不能就在**还没写任何东西**的时候收手，
+                    // 交给落盘路径 —— 这样不会留下一个写了一半的 MediaStore 条目。
+                    if (!StreamTag.canStream(head, total, bag)) return@use null
+
+                    val sink = openDownloadSink(baseName + ext)
+                        ?: throw IOException("无法创建下载目标")
+                    try {
+                        val out = BufferedOutputStream(sink.output, COPY_BUFFER)
+                        var lastPct = -1
+                        val outcome = StreamTag.write(
+                            head = head,
+                            rest = input,
+                            contentLength = total,
+                            bag = bag,
+                            out = out,
+                            onBytes = { consumed ->
+                                if (total > 0) {
+                                    val pct = ((consumed * 100) / total).toInt()
+                                    if (pct != lastPct && pct < 100) {
+                                        lastPct = pct
+                                        onProgress(0.02 + 0.93 * consumed.toDouble() / total)
+                                    }
                                 }
-                            }
-                        },
-                    )
-                    if (outcome == null) {
-                        // canStream 已经拦过一遍，正常到不了这里；真到了就干净回滚再去落盘
+                            },
+                        )
+                        if (outcome == null) {
+                            // canStream 已经拦过一遍，正常到不了这里；真到了就干净回滚再去落盘
+                            runCatching { sink.abort() }
+                            return@use null
+                        }
+                        out.flush()
+                        // 长度字段（RIFF/FORM/DSF/DSDIFF）只有最后一字节落地才知道，这里回填
+                        for ((offset, bytes) in outcome.patches) sink.patch(offset, bytes)
+                        sink.commit()
+                    } catch (t: Throwable) {
                         runCatching { sink.abort() }
-                        return@use null
+                        throw t
                     }
-                    out.flush()
-                    // 长度字段（RIFF/FORM/DSF/DSDIFF）只有最后一字节落地才知道，这里回填
-                    for ((offset, bytes) in outcome.patches) sink.patch(offset, bytes)
-                    sink.commit()
-                } catch (t: Throwable) {
-                    runCatching { sink.abort() }
-                    throw t
+                } finally {
+                    wrapped.close()
                 }
             }
         }
@@ -492,7 +498,7 @@ object DownloadService {
         val finalFile = withContext(Dispatchers.IO) {
             var file = File(dir, "tmp_$safeSongId$requestedExt")
             if (file.exists()) file.delete()
-            _streamToFile(call, file) { p -> onProgress(p * 0.9) }
+            _streamToFile(call, downloadUrl, file) { p -> onProgress(p * 0.9) }
             if (!file.exists()) throw IllegalStateException("Download failed")
 
             // 以实际字节为准确定扩展名。**认不出来就判失败**（L3 落盘校验）：
@@ -619,12 +625,13 @@ object DownloadService {
     }
 
     /** 流式下载到 [tmpFile]，按 `received / total` 回调进度（对齐 dio onReceiveProgress）。 */
-    private fun _streamToFile(call: Call, tmpFile: File, onProgress: (Double) -> Unit) {
+    private fun _streamToFile(call: Call, url: String, tmpFile: File, onProgress: (Double) -> Unit) {
         call.execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("Download failed: ${resp.code}")
             val body = resp.body ?: throw IOException("Download failed")
-            val total = body.contentLength()
-            body.byteStream().use { input ->
+            val wrapped = UmCryptoStreams.wrap(url, body.byteStream(), body.contentLength(), _chromeUa)
+            val total = wrapped.plainLength
+            wrapped.stream.use { input ->
                 tmpFile.outputStream().use { output ->
                     val buf = ByteArray(COPY_BUFFER)
                     var received = 0L

@@ -24,6 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -140,6 +143,7 @@ fun LocalArtistListScreen(
             LocalSortRow(
                 hint = "共 ${ordered.size} 位",
                 sortLabel = if (sortByName) "名字" else "歌曲数",
+                sortNextLabel = if (sortByName) "歌曲数" else "名字",
                 onCycleSort = {
                     // 换模式时方向落到该模式的默认值：名字→升序、歌曲数→降序
                     if (sortByName) {
@@ -185,6 +189,10 @@ fun LocalArtistListScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(AppRadius.r8))
+                                .clearAndSetSemantics {
+                                    contentDescription =
+                                        "${group.title}，${group.count} 首 · ${albumCounts[group.key] ?: 0} 张专辑"
+                                }
                                 .clickableRipple { onOpenArtist(group.key) }
                                 .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp8),
                             verticalAlignment = Alignment.CenterVertically,

@@ -68,13 +68,15 @@ internal fun qqQualitySizes(s: Map<*, *>): Map<Quality, Long> {
         _sizeNew(s, index)?.let { out[q] = it }
     }
 
+    take(Quality.hires, "sizehires", "size_hires")
     take(Quality.flac, "sizeflac", "size_flac")
     take(Quality.k320k, "size320", "size_320mp3")
     take(Quality.k128k, "size128", "size_128mp3")
+    fileTake(Quality.hires, "size_hires")
     fileTake(Quality.flac, "size_flac")
     fileTake(Quality.k320k, "size_320mp3")
     fileTake(Quality.k128k, "size_128mp3")
-    newTake(Quality.flac, 1)
+    newTake(Quality.flac, 8)
     newTake(Quality.k320k, 3)
     return out
 }
@@ -87,9 +89,12 @@ internal fun qqQualitySizes(s: Map<*, *>): Map<Quality, Long> {
  */
 internal fun qqQualities(s: Map<String, Any?>): List<Quality> {
     val out = mutableListOf<Quality>()
+    if (jsTruthy(firstTruthy(listOf(s["sizehires"], qqDeep(s, "file", "size_hires"))))) {
+        out.add(Quality.hires)
+    }
     if (
         jsTruthy(firstTruthy(listOf(s["sizeflac"], qqDeep(s, "file", "size_flac")))) ||
-        _sizeNew(s, 1) != null
+        _sizeNew(s, 8) != null
     ) {
         out.add(Quality.flac)
     }

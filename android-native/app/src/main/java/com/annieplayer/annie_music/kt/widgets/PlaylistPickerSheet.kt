@@ -26,6 +26,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,6 +115,7 @@ internal fun PlaylistPickerSheet(
                     },
                     selected = favoriteSelected,
                     selectedLabel = "已收藏",
+                    unselectedLabel = "未收藏",
                     // 「我喜欢」是开关：已收藏再点一下就取消（歌单不行，见 PickerRow 注释）
                     deselectable = true,
                     leading = {
@@ -181,6 +185,7 @@ private fun PickerRow(
     leading: @Composable () -> Unit,
     onTap: () -> Unit,
     selectedLabel: String = "已加入",
+    unselectedLabel: String = "未加入",
     deselectable: Boolean = false,
 ) {
     val clickableRow = !selected || deselectable
@@ -197,6 +202,14 @@ private fun PickerRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(AppRadius.r10))
             .background(pressedBg)
+            .clearAndSetSemantics {
+                contentDescription = pickerRowLabel(
+                    title = title,
+                    subtitle = subtitle,
+                    selectedLabel = selectedLabel.takeIf { selected },
+                    unselectedLabel = unselectedLabel,
+                )
+            }
             .then(
                 // 不可点的行**整条 clickable 都不挂**（不是 clickable(enabled = false)：
                 // 那样它仍占命中测试，只是不响应）

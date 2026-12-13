@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.core.platform
 
-import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -50,14 +49,10 @@ private fun readBackgroundOps(context: Context): Boolean? {
     }.getOrNull()
 }
 
-@SuppressLint("BatteryLife")
-fun requestIgnoreBatteryOptimizations(context: Context) {
-    val wantDialog = !oemFamily() && readDozeExempt(context) == false
-    startFirstAvailable(context, settingsCandidates(context, wantDialog))
-}
+fun requestIgnoreBatteryOptimizations(context: Context) = openBatteryOptimizationSettings(context)
 
 fun openBatteryOptimizationSettings(context: Context) {
-    startFirstAvailable(context, settingsCandidates(context, wantDialog = false))
+    startFirstAvailable(context, settingsCandidates(context))
 }
 
 private fun brandText(): String = (Build.BRAND + " " + Build.MANUFACTURER).lowercase()
@@ -114,7 +109,7 @@ private fun oemCandidates(): List<Intent> {
     }
 }
 
-private fun settingsCandidates(context: Context, wantDialog: Boolean): List<Intent> {
+private fun settingsCandidates(context: Context): List<Intent> {
     val pkg = context.packageName
     val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
         data = Uri.fromParts("package", pkg, null)
@@ -126,12 +121,7 @@ private fun settingsCandidates(context: Context, wantDialog: Boolean): List<Inte
     } else {
         listOf(whitelist, details, root)
     }
-    val oem = oemCandidates()
-    if (!wantDialog) return oem + pages
-    val dialog = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-        data = Uri.fromParts("package", pkg, null)
-    }
-    return listOf(dialog) + oem + pages
+    return oemCandidates() + pages
 }
 
 private fun startFirstAvailable(context: Context, candidates: List<Intent>) {

@@ -18,8 +18,7 @@ internal object LocalMediaScanner {
 
     internal val SKIP_DIRS = setOf(
         "Android", "DCIM", "Pictures", "Movies", "LOST.DIR", ".thumbnails", ".trash",
-        "tencent", "MicroMsg", "cache", "Cache", "obb", "data", "MIUI", "backups",
-        "Telegram", "WeChat", "com.tencent.mm", "node_modules",
+        "cache", "Cache", "obb", "MIUI", "backups", "node_modules",
     )
 
     private const val MAX_DEPTH = 7

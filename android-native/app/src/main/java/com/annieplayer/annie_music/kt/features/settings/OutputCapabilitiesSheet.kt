@@ -1,12 +1,16 @@
 package com.annieplayer.annie_music.kt.features.settings
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import com.annieplayer.annie_music.kt.ui.theme.logicalSize
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -29,8 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.annieplayer.annie_music.kt.core.audio.AudioDirectProbe
 import com.annieplayer.annie_music.kt.core.audio.DsdFormatProbe
-import com.annieplayer.annie_music.kt.core.audio.UsbAudioDirect
-import com.annieplayer.annie_music.kt.core.audio.dsp.NativeUacStream
 import com.annieplayer.annie_music.kt.widgets.AppSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,15 +69,12 @@ fun OutputCapabilitiesSheet(
         val rows = remember(visible, reload) {
             if (visible) AudioDirectProbe.report() else emptyList()
         }
-        val screenH = LocalConfiguration.current.screenHeightDp.dp
+        val screenH = logicalSize().height
         val cap = (screenH * 0.6f - 130.dp).coerceAtLeast(200.dp)
         val scroll = rememberScrollState()
         val context = LocalContext.current
         val usbText = produceState(initialValue = "读取中…", visible, reload) {
             value = if (visible) withContext(Dispatchers.IO) { usbDirectReport(context) } else ""
-        }
-        val dsdText = produceState(initialValue = "读取中…", visible, reload) {
-            value = if (visible) withContext(Dispatchers.IO) { DsdFormatProbe.report() } else ""
         }
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -114,6 +113,7 @@ fun OutputCapabilitiesSheet(
                     .verticalScroll(scroll)
                     .padding(start = 16.dp, end = 24.dp, bottom = 12.dp),
             ) {
+                CapabilitySection("探测结论")
                 if (rows.isEmpty()) {
                     Text(
                         text = "还没有探测结果",
@@ -123,63 +123,127 @@ fun OutputCapabilitiesSheet(
                     )
                 }
                 rows.forEach { (label, value) ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Text(
-                            text = label,
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 12.sp,
-                        )
-                        Text(
-                            text = value,
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 14.sp,
-                        )
-                    }
+                    CapabilityRow(label = label, value = value)
                 }
-                Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
-                    Text(
-                        text = "USB 独占",
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = 12.sp,
-                    )
-                    Text(
-                        text = usbText.value,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 13.sp,
-                    )
-                }
-                Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
-                    Text(
-                        text = "DSD 编码建轨",
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = 12.sp,
-                    )
-                    Text(
-                        text = dsdText.value,
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 13.sp,
-                    )
-                }
+                CapabilityDivider()
+                CapabilitySection("USB 独占")
+                CapabilityBlock(value = usbText.value)
             }
         }
     }
 }
 
-/** USB 独占现状：设备、授权、描述符里的 alt / 时钟源 / 设备自报的采样率区间。 */
+@Composable
+private fun CapabilitySection(title: String) {
+    Text(
+        text = title,
+        color = Color.White.copy(alpha = 0.72f),
+        fontSize = 12.5.sp,
+        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun CapabilityRow(label: String, value: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.50f),
+            fontSize = 11.5.sp,
+        )
+        Text(
+            text = value,
+            color = Color.White.copy(alpha = 0.94f),
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            modifier = Modifier.padding(top = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun CapabilityBlock(value: String) {
+    Text(
+        text = value,
+        color = Color.White.copy(alpha = 0.86f),
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun CapabilityDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp)
+            .height(1.dp)
+            .background(Color.White.copy(alpha = 0.07f)),
+    )
+}
+
 private fun usbDirectReport(context: Context): String {
-    if (!UsbAudioDirect.platformReady()) return "系统版本过低（需要 Android 8.0+）"
-    if (!NativeUacStream.available()) return "libannieuac 未加载"
-    val devices = UsbAudioDirect.audioDevices(context)
+    val devices = runCatching { dev.usbdac.UsbDac.attachedDacs(context) }.getOrDefault(emptyList())
     if (devices.isEmpty()) return "未检测到 USB 音频设备"
     return devices.joinToString("\n") { device ->
         val title = listOfNotNull(device.manufacturerName, device.productName)
             .joinToString(" ")
             .ifEmpty { device.deviceName }
-        val body = if (UsbAudioDirect.hasPermission(context, device)) {
-            UsbAudioDirect.describe(context, device) ?: "描述符读取失败"
+        val granted = runCatching { dev.usbdac.UsbDac.hasPermission(context, device) }.getOrDefault(false)
+        val body = if (granted) {
+            runCatching { device.configurations }
+                .getOrDefault(emptyList())
+                .joinToString("\n") { cfg ->
+                    "config ${cfg.id} · 播放=${if (cfg.hasPlayback) "有" else "无"} · 录音=${if (cfg.hasCapture) "有" else "无"}"
+                }
+                .ifBlank { "（没有配置信息）" }
         } else {
             "未授权（播放时申请）"
         }
-        "$title\n$body"
+        val probed = usbdacProbeBlock(context, device)
+        if (probed == null) "$title\n$body" else "$title\n$body\n$probed"
     }
+}
+
+private fun usbdacProbeBlock(context: Context, device: dev.usbdac.DacDeviceInfo): String? {
+    val prefs = runCatching {
+        context.getSharedPreferences("usbdac-caps", Context.MODE_PRIVATE)
+    }.getOrNull() ?: return null
+    val raw = runCatching {
+        prefs.getString("probe:" + device.vendorId + ":" + device.productId, null)
+    }.getOrNull() ?: return null
+    val record = runCatching {
+        com.annieplayer.annie_music.kt.core.audio.UsbdacProbeCodec.decode(raw)
+    }.getOrNull() ?: return null
+    val pcm = record.pcmRates.sorted().joinToString("/") {
+        com.annieplayer.annie_music.kt.core.audio.usbdacProbePcmLabel(it)
+    }.ifEmpty { "-" }
+    val native = record.nativeBitRates.sorted().joinToString("/") {
+        com.annieplayer.annie_music.kt.core.audio.usbdacProbeDsdLabel(it)
+    }.ifEmpty { "-" }
+    val dop = record.dopOpenOk.sorted().joinToString("/") {
+        com.annieplayer.annie_music.kt.core.audio.usbdacProbeDsdLabel(it)
+    }.ifEmpty { "-" }
+    val heard = if (record.dopHeardKnown) {
+        record.dopHeard.sorted().joinToString("/") {
+            com.annieplayer.annie_music.kt.core.audio.usbdacProbeDsdLabel(it)
+        }.ifEmpty { "-" }
+    } else {
+        "未验证"
+    }
+    val variants = record.nativeVariants.entries.sortedBy { it.key }.joinToString("/") {
+        com.annieplayer.annie_music.kt.core.audio.usbdacProbeDsdLabel(it.key) + "@" + it.value.label
+    }.ifEmpty { "-" }
+    return "实测 UAC" + record.uacVersion + " · " + record.pcm16.size + " 档 16bit · " +
+        record.pcm24.size + " 档 24bit" +
+        "\nPCM " + pcm +
+        "\nnative " + native + "（" + variants + "）" +
+        "\nDoP 开流 " + dop + " · 出声 " + heard
 }

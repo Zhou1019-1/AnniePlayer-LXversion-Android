@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 
 /**
@@ -89,22 +90,27 @@ fun StoragePermissionDialog(
     if (!visible) return
     val context = LocalContext.current
 
+    UnscaledContent {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = AppColors.surface,
         titleContentColor = Color.White,
         textContentColor = AppColors.textSecondary,
         title = {
-            Text(text = "需要存储权限", fontSize = AppFontSize.xl)
+            Text(text = "让本地音乐库更全", fontSize = AppFontSize.xl)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "开启「所有文件访问」后，才能把下载的歌曲保存到你选择的位置，并扫描本地音乐库。",
+                    text = "不开启也能用：默认读取系统媒体库里的音乐。",
                     fontSize = AppFontSize.base,
                 )
                 Text(
-                    text = "系统会打开本应用的设置页，请找到「所有文件访问」并允许。",
+                    text = "开启「所有文件访问」后会额外扫到媒体库漏掉的歌：刚拷贝进来的、DSD / APE 这类系统不认的格式、以及 SD 卡或 U 盘里的。",
+                    fontSize = AppFontSize.base,
+                )
+                Text(
+                    text = "开启方式：系统设置 → 应用 → 安妮播放器 → 所有文件访问。",
                     fontSize = AppFontSize.sm,
                     color = AppColors.textTertiary,
                 )
@@ -120,8 +126,9 @@ fun StoragePermissionDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "稍后", color = AppColors.textTertiary, fontSize = AppFontSize.base)
+                Text(text = "暂不开启", color = AppColors.textTertiary, fontSize = AppFontSize.base)
             }
         },
     )
+    }
 }

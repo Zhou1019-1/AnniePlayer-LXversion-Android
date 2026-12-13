@@ -48,6 +48,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -73,7 +76,9 @@ import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.DetailChevronRight
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.PlayingIndicator
+import com.annieplayer.annie_music.kt.widgets.songRowA11yLabel
 import com.annieplayer.annie_music.kt.widgets.SkeletonLoader
 import com.annieplayer.annie_music.kt.widgets.SongRowActions
 import com.annieplayer.annie_music.kt.widgets.SongRowCoverArt
@@ -300,7 +305,15 @@ private fun HomeShelfHeader(
         Spacer(modifier = Modifier.width(AppSpacing.sp8))
         Row(
             modifier = Modifier
-                .then(if (onSeeAll != null) Modifier.clickableRipple(onSeeAll) else Modifier),
+                .then(
+                    if (onSeeAll != null) {
+                        Modifier
+                            .clearAndSetSemantics { contentDescription = "查看全部 $title" }
+                            .clickableRipple(onSeeAll)
+                    } else {
+                        Modifier
+                    },
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -372,6 +385,15 @@ internal fun HomeSongRow(
             modifier = Modifier
                 .weight(1f)
                 .height(AppSize.detailRowHeight)
+                .semantics {
+                    contentDescription = songRowA11yLabel(
+                        title = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        index = if (showIndex) index else null,
+                        playing = isActive,
+                    )
+                }
                 .clickableRipple(onPlay)
                 .padding(
                     start = leadingSpace,
@@ -386,7 +408,7 @@ internal fun HomeSongRow(
             ) {
                 if (showIndex) {
                     Box(
-                        modifier = Modifier.width(AppSpacing.sp28),
+                        modifier = Modifier.width(AppSpacing.sp28).clearAndSetSemantics { },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (isActive) {
@@ -417,7 +439,7 @@ internal fun HomeSongRow(
                     }
                 }
                 Spacer(modifier = Modifier.width(AppSpacing.sp10))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).clearAndSetSemantics { }) {
                     Text(
                         text = song.title,
                         color = if (isActive) playingTint else AppColors.textPrimary,
@@ -530,7 +552,7 @@ private fun HomeHeroCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    PressableCard(onClick = onClick, modifier = modifier) {
+    PressableCard(onClick = onClick, label = item.title, modifier = modifier) {
         Column {
             Box(
                 modifier = Modifier
@@ -584,7 +606,7 @@ private fun HomeHeroCard(
  */
 @Composable
 private fun HomePlaylistCard(item: HomeItem, onClick: () -> Unit) {
-    PressableCard(onClick = onClick, modifier = Modifier.width(PlaylistCardSize)) {
+    PressableCard(onClick = onClick, label = item.title, modifier = Modifier.width(PlaylistCardSize)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -648,7 +670,7 @@ private fun HomePlaylistCard(item: HomeItem, onClick: () -> Unit) {
  */
 @Composable
 private fun HomeAlbumCard(item: HomeItem, onClick: () -> Unit) {
-    PressableCard(onClick = onClick, modifier = Modifier.width(AlbumCardWidth)) {
+    PressableCard(onClick = onClick, label = item.title, modifier = Modifier.width(AlbumCardWidth)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -732,7 +754,7 @@ private fun HomeAlbumCard(item: HomeItem, onClick: () -> Unit) {
 /** 歌手卡：圆形头像 + 名字（留给歌手区块，样式与另外两种都不撞）。 */
 @Composable
 private fun HomeArtistCard(item: HomeItem, onClick: () -> Unit) {
-    PressableCard(onClick = onClick, modifier = Modifier.width(ArtistCardSize)) {
+    PressableCard(onClick = onClick, label = item.title, modifier = Modifier.width(ArtistCardSize)) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -768,7 +790,7 @@ private fun HomeArtistCard(item: HomeItem, onClick: () -> Unit) {
 @Composable
 private fun HomeStyleCard(item: HomeItem, onClick: () -> Unit) {
     val gradient = HomeStyleGradients[Math.floorMod(item.key.hashCode(), HomeStyleGradients.size)]
-    PressableCard(onClick = onClick, modifier = Modifier.width(PlaylistCardSize)) {
+    PressableCard(onClick = onClick, label = item.title, modifier = Modifier.width(PlaylistCardSize)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -878,6 +900,7 @@ private fun HomeBadge(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun PressableCard(
     onClick: () -> Unit,
+    label: String,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -894,6 +917,7 @@ private fun PressableCard(
                 scaleX = scale
                 scaleY = scale
             }
+            .a11yRowLabel(label)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

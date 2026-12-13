@@ -24,6 +24,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -49,7 +51,11 @@ import com.annieplayer.annie_music.kt.widgets.clickableRipple
 /** 网格里的单张卡：方图 + 标题 / 歌手 /（专辑才有）曲目数 · 发行日期。 */
 @Composable
 internal fun HomeShelfAllTile(item: HomeItem, onClick: () -> Unit) {
-    Column(modifier = Modifier.clickableRipple(onClick)) {
+    Column(
+        modifier = Modifier
+            .clearAndSetSemantics { contentDescription = item.title }
+            .clickableRipple(onClick),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()

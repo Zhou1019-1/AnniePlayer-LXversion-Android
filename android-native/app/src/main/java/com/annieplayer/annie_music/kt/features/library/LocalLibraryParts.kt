@@ -42,6 +42,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,11 +63,18 @@ import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.MusicNoteGlyph
 import com.annieplayer.annie_music.kt.widgets.PlayingIndicator
+import com.annieplayer.annie_music.kt.widgets.songRowA11yLabel
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.selectableLabel
+import com.annieplayer.annie_music.kt.widgets.rescanButtonLabel
+import com.annieplayer.annie_music.kt.widgets.RescanAnnouncement
 import com.annieplayer.annie_music.kt.widgets.SelectCheckBox
 import com.annieplayer.annie_music.kt.widgets.SongRowActions
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 import com.annieplayer.annie_music.kt.widgets.combinedClickableRipple
 import com.annieplayer.annie_music.kt.widgets.playingRowBackground
+import com.annieplayer.annie_music.kt.widgets.rememberSelectionRow
+import com.annieplayer.annie_music.kt.widgets.selectionEntryBounds
 
 /**
  * 本地曲库的视觉零件（图标 / 宫格 / 统计行 / 歌曲行 / 分组行）。
@@ -72,7 +83,7 @@ import com.annieplayer.annie_music.kt.widgets.playingRowBackground
  */
 
 /** 宫格入口的四种图形（自绘，风格对齐 `widgets/Icons.kt`：圆头描边 + 9% 笔画） */
-enum class LocalCategory { artist, album, folder, recent }
+enum class LocalCategory { artist, album, folder, recent, playlist }
 
 /**
  * 每类入口的强调色 —— **只出现在 30dp 的图标底片里**。
@@ -85,6 +96,7 @@ private fun LocalCategory.accent(): Color = when (this) {
     LocalCategory.album -> AppColors.success    // 绿
     LocalCategory.folder -> AppColors.warning   // 琥珀
     LocalCategory.recent -> AppColors.exclusive // 橙红
+    LocalCategory.playlist -> AppColors.primary
 }
 
 /** 自绘笔画比例（与 `Icons.kt` 的 `GlyphStrokeRatio` 一致，那边是 private，这里独立一份） */
@@ -181,8 +193,7 @@ fun LocalCategoryGlyph(
             }
 
             // 时钟：圆 + 时针分针
-            LocalCategory.recent -> {
-                drawCircle(tint, radius = d * 0.34f, center = Offset(cx, cy), style = stroke)
+            LocalCategory.recent -> {                drawCircle(tint, radius = d * 0.34f, center = Offset(cx, cy), style = stroke)
                 drawLine(
                     tint,
                     start = Offset(cx, cy),
@@ -197,6 +208,38 @@ fun LocalCategoryGlyph(
                     strokeWidth = d * GlyphStrokeRatio,
                     cap = StrokeCap.Round,
                 )
+            }
+
+            // 播放列表：列表卡片（圆角框 + 两条线）+ 右下角实心播放三角
+            LocalCategory.playlist -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(d * 0.14f, d * 0.16f),
+                    size = Size(d * 0.72f, d * 0.68f),
+                    cornerRadius = CornerRadius(d * 0.14f, d * 0.14f),
+                    style = stroke,
+                )
+                drawLine(
+                    tint,
+                    start = Offset(d * 0.28f, d * 0.36f),
+                    end = Offset(d * 0.72f, d * 0.36f),
+                    strokeWidth = d * GlyphStrokeRatio,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    tint,
+                    start = Offset(d * 0.28f, d * 0.50f),
+                    end = Offset(d * 0.55f, d * 0.50f),
+                    strokeWidth = d * GlyphStrokeRatio,
+                    cap = StrokeCap.Round,
+                )
+                val play = Path().apply {
+                    moveTo(d * 0.56f, d * 0.58f)
+                    lineTo(d * 0.74f, d * 0.67f)
+                    lineTo(d * 0.56f, d * 0.76f)
+                    close()
+                }
+                drawPath(play, tint)
             }
         }
     }
@@ -256,6 +299,7 @@ fun LocalEntryCard(
                 ),
             )
             .background(pressTint)
+            .a11yRowLabel(if (selected) selectableLabel(label, true) else label)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -312,6 +356,7 @@ fun LocalStatsRow(
     progressText: String?,
     progress: Float?,
     sortLabel: String,
+    sortNextLabel: String,
     onSort: () -> Unit,
     ascending: Boolean,
     onToggleOrder: () -> Unit,
@@ -320,6 +365,7 @@ fun LocalStatsRow(
     rescanning: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    RescanAnnouncement(rescanning)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -357,11 +403,27 @@ fun LocalStatsRow(
                     )
                 }
             }
-            StatsPill(text = if (ascending) "↑ 升序" else "↓ 降序", onClick = onToggleOrder)
+            StatsPill(
+                text = if (ascending) "↑ 升序" else "↓ 降序",
+                onClick = onToggleOrder,
+                a11yLabel = "排序方向",
+                a11yState = if (ascending) "升序，点按切换为降序" else "降序，点按切换为升序",
+            )
             Spacer(modifier = Modifier.width(AppSpacing.sp6))
-            StatsPill(text = sortLabel, onClick = onSort)
+            StatsPill(
+                text = sortLabel,
+                onClick = onSort,
+                a11yLabel = "排序方式",
+                a11yState = "$sortLabel，点按切换为$sortNextLabel",
+            )
             Spacer(modifier = Modifier.width(AppSpacing.sp6))
-            StatsPill(text = "重扫", onClick = onRescan, loading = rescanning, loadingText = "重扫中")
+            StatsPill(
+            text = "重扫",
+            onClick = onRescan,
+            loading = rescanning,
+            loadingText = "重扫中",
+            a11yLabel = rescanButtonLabel(rescanning),
+        )
         }
         if (progress != null) {
             Spacer(modifier = Modifier.height(AppSpacing.sp6))
@@ -391,6 +453,8 @@ private fun StatsPill(
     /** 进行中：换成转圈 + [loadingText]，并且**不再接受点击** */
     loading: Boolean = false,
     loadingText: String = text,
+    a11yLabel: String? = null,
+    a11yState: String? = null,
 ) {
     Box(
         modifier = Modifier
@@ -398,6 +462,16 @@ private fun StatsPill(
             .clip(RoundedCornerShape(AppRadius.pill))
             .background(if (loading) AppColors.primaryA12 else AppColors.whiteA05)
             .then(if (loading) Modifier else Modifier.clickableRipple { onClick() })
+            .then(
+                if (a11yLabel != null) {
+                    Modifier.semantics {
+                        contentDescription = a11yLabel
+                        if (a11yState != null) stateDescription = a11yState
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = AppSpacing.sp10),
         contentAlignment = Alignment.Center,
     ) {
@@ -412,6 +486,7 @@ private fun StatsPill(
             }
             Text(
                 text = if (loading) loadingText else text,
+                modifier = if (a11yLabel != null) Modifier.clearAndSetSemantics { } else Modifier,
                 color = if (loading) AppColors.primary else AppColors.white60,
                 fontSize = AppFontSize.xs,
                 maxLines = 1,
@@ -438,6 +513,7 @@ fun LocalSectionHeader(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(AppRadius.r6))
+                    .a11yRowLabel("返回")
                     .clickableRipple { onBack() }
                     .padding(horizontal = AppSpacing.sp8, vertical = AppSpacing.sp4),
             ) {
@@ -489,14 +565,28 @@ fun LocalTrackRow(
     onToggleSelect: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
+    val selection = rememberSelectionRow(selectionMode, selected) { onToggleSelect?.invoke() }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .selectionEntryBounds(selection.entry)
             .clip(RoundedCornerShape(AppRadius.r8))
             .then(if (isActive) Modifier.playingRowBackground(playingTint) else Modifier)
             .then(if (selected) Modifier.background(AppColors.primaryA08) else Modifier)
+            .semantics {
+                contentDescription = songRowA11yLabel(
+                    title = meta.title.ifBlank { meta.file.nameWithoutExtension },
+                    artist = meta.artistDisplay,
+                    album = meta.album.takeIf { it.isNotBlank() && it != meta.folderName },
+                    index = index,
+                    extra = meta.metaLine,
+                    playing = isActive,
+                    selecting = selectionMode,
+                    selected = selected,
+                )
+            }
             .combinedClickableRipple(
-                onClick = { if (selectionMode) onToggleSelect?.invoke() else onClick() },
+                onClick = { if (selectionMode) selection.tap() else onClick() },
                 onLongClick = onLongPress,
             )
             .padding(
@@ -515,7 +605,7 @@ fun LocalTrackRow(
                 fontSize = AppFontSize.size13,
                 fontWeight = FontWeight.Medium,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.width(26.dp),
+                modifier = Modifier.width(26.dp).clearAndSetSemantics { },
             )
             Spacer(modifier = Modifier.width(AppSpacing.sp6))
         }
@@ -541,7 +631,7 @@ fun LocalTrackRow(
 
         Spacer(modifier = Modifier.width(AppSpacing.sp12))
 
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).clearAndSetSemantics { }) {
             Text(
                 text = meta.title.ifBlank { meta.file.nameWithoutExtension },
                 color = if (isActive) playingTint else AppColors.textPrimary,
@@ -576,7 +666,7 @@ fun LocalTrackRow(
         val toggle = onToggleSelect
         if (selectionMode && toggle != null) {
             Box(modifier = Modifier.padding(horizontal = AppSpacing.sp10)) {
-                SelectCheckBox(checked = selected, onToggle = toggle)
+                SelectCheckBox(label = meta.title, checked = selected, onToggle = toggle)
             }
         } else {
             SongRowActions(song = meta.toSong(), onMore = onMore)

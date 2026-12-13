@@ -2,6 +2,7 @@ package com.annieplayer.annie_music.kt.features.settings
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +39,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.annieplayer.annie_music.kt.core.audio.FilterType
@@ -47,11 +58,16 @@ import com.annieplayer.annie_music.kt.core.audio.MsebSlider
 import com.annieplayer.annie_music.kt.core.audio.PeqBand
 import com.annieplayer.annie_music.kt.core.audio.TuningEngine
 import com.annieplayer.annie_music.kt.core.state.MoreSettings
+import com.annieplayer.annie_music.kt.ui.theme.logicalSize
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.AppSheet
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
+import com.annieplayer.annie_music.kt.widgets.spokenFrequency
+import com.annieplayer.annie_music.kt.widgets.spokenGainDb
+import com.annieplayer.annie_music.kt.widgets.switchNodeSemantics
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
@@ -65,7 +81,7 @@ fun TuningSheet(visible: Boolean, onClose: () -> Unit) {
     val peq by MoreSettings.peqBands.collectAsState()
     val peqAmp by MoreSettings.peqAmp.collectAsState()
     val mseb by MoreSettings.mseb.collectAsState()
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.66f).dp
+    val maxHeight = (logicalSize().height.value * 0.66f).dp
 
     AppSheet(visible = visible, title = "调音", onClose = onClose) {
         Column(
@@ -132,7 +148,11 @@ private fun EngineTabs(selected: TuningEngine, onPick: (TuningEngine) -> Unit) {
                         if (active) AppColors.primaryA15 else AppColors.whiteA03,
                         RoundedCornerShape(10.dp),
                     )
-                    .clickableNoRipple { onPick(engine) }
+                    .selectableSegment(
+                        label = engine.label,
+                        isSelected = active,
+                        onClick = { onPick(engine) },
+                    )
                     .padding(vertical = 10.dp),
                 color = if (active) AppColors.primary else AppColors.textSecondary,
                 fontSize = AppFontSize.size13,
@@ -152,12 +172,16 @@ private fun GraphicPanel(
     onGain: (Int, Float) -> Unit,
     onAmp: (Float) -> Unit,
 ) {
+    val view = LocalView.current
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         for (preset in GraphicEqPresets) {
-            Chip(preset.label, selected = false) { MoreSettings.applyGraphicPreset(preset) }
+            ChipAction(preset.label) {
+                MoreSettings.applyGraphicPreset(preset)
+                view.announceForAccessibility("已应用${preset.label}")
+            }
         }
     }
     Spacer(Modifier.height(AppSpacing.sp16))
@@ -170,7 +194,7 @@ private fun GraphicPanel(
     ) {
         for (index in GraphicEqFrequencies.indices) {
             VerticalBand(
-                label = formatHz(GraphicEqFrequencies[index]),
+                frequencyHz = GraphicEqFrequencies[index],
                 gain = gains.getOrElse(index) { 0f },
                 modifier = Modifier.width(56.dp),
                 onGain = { onGain(index, it) },
@@ -182,11 +206,14 @@ private fun GraphicPanel(
 }
 
 @Composable
-private fun VerticalBand(label: String, gain: Float, modifier: Modifier, onGain: (Float) -> Unit) {
+private fun VerticalBand(frequencyHz: Float, gain: Float, modifier: Modifier, onGain: (Float) -> Unit) {
     var height by remember { mutableStateOf(1f) }
+    val label = formatHz(frequencyHz)
+    val current = gain.coerceIn(-12f, 12f)
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            text = formatDb(gain),
+            text = formatDb(current),
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textSecondary,
             fontSize = AppFontSize.sm,
         )
@@ -195,6 +222,30 @@ private fun VerticalBand(label: String, gain: Float, modifier: Modifier, onGain:
                 .weight(1f)
                 .fillMaxWidth()
                 .onSizeChanged { height = it.height.toFloat().coerceAtLeast(1f) }
+                .focusable()
+                .semantics {
+                    contentDescription = "均衡器频段 ${spokenFrequency(frequencyHz)}"
+                    stateDescription = spokenGainDb(current)
+                    progressBarRangeInfo = ProgressBarRangeInfo(current, -12f..12f)
+                    setProgress { target ->
+                        onGain(target.coerceIn(-12f, 12f))
+                        true
+                    }
+                    customActions = listOf(
+                        CustomAccessibilityAction("提升 1 分贝") {
+                            onGain((current + 1f).coerceIn(-12f, 12f))
+                            true
+                        },
+                        CustomAccessibilityAction("降低 1 分贝") {
+                            onGain((current - 1f).coerceIn(-12f, 12f))
+                            true
+                        },
+                        CustomAccessibilityAction("归零") {
+                            onGain(0f)
+                            true
+                        },
+                    )
+                }
                 .pointerInput(height) {
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
@@ -239,7 +290,7 @@ private fun VerticalBand(label: String, gain: Float, modifier: Modifier, onGain:
                     size = Size(trackW, size.height),
                     cornerRadius = CornerRadius(trackW / 2f),
                 )
-                val topY = (1f - ((gain / 12f + 1f) / 2f)) * size.height
+                val topY = (1f - ((current / 12f + 1f) / 2f)) * size.height
                 val from = minOf(midY, topY)
                 drawRoundRect(
                     color = AppColors.primary,
@@ -253,6 +304,7 @@ private fun VerticalBand(label: String, gain: Float, modifier: Modifier, onGain:
         Spacer(Modifier.height(6.dp))
         Text(
             text = label,
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textTertiary,
             fontSize = AppFontSize.sm,
             maxLines = 1,
@@ -282,6 +334,7 @@ private fun PeqPanel(
                 text = "${index + 1}",
                 selected = index == selected,
                 onClick = { selected = index },
+                a11yLabel = "第 ${index + 1} 段",
             )
         }
     }
@@ -321,11 +374,17 @@ private fun PeqPanel(
     Spacer(Modifier.height(AppSpacing.sp8))
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("启用本段", color = AppColors.textPrimary, fontSize = AppFontSize.size13)
+        Text(
+            text = "启用本段",
+            modifier = Modifier.clearAndSetSemantics { },
+            color = AppColors.textPrimary,
+            fontSize = AppFontSize.size13,
+        )
         Spacer(Modifier.weight(1f))
         Switch(
             checked = band.enabled,
             onCheckedChange = { update(band.copy(enabled = it)) },
+            modifier = Modifier.switchNodeSemantics("启用本段", band.enabled),
             colors = SwitchDefaults.colors(
                 checkedThumbColor = AppColors.background,
                 checkedTrackColor = AppColors.white,
@@ -360,7 +419,21 @@ private fun MsebPanel(values: com.annieplayer.annie_music.kt.core.audio.MsebValu
 // ── 通用控件 ──
 
 @Composable
-private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChipAction(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        modifier = Modifier
+            .background(AppColors.whiteA05, RoundedCornerShape(8.dp))
+            .clearAndSetSemantics { contentDescription = text }
+            .clickableNoRipple(onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        color = AppColors.textSecondary,
+        fontSize = AppFontSize.sm,
+    )
+}
+
+@Composable
+private fun Chip(text: String, selected: Boolean, a11yLabel: String = text, onClick: () -> Unit) {
     Text(
         text = text,
         modifier = Modifier
@@ -368,7 +441,7 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
                 if (selected) AppColors.primaryA15 else AppColors.whiteA05,
                 RoundedCornerShape(8.dp),
             )
-            .clickableNoRipple(onClick)
+            .selectableSegment(label = a11yLabel, isSelected = selected, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         color = if (selected) AppColors.primary else AppColors.textSecondary,
         fontSize = AppFontSize.sm,
@@ -386,14 +459,28 @@ private fun SliderRow(
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = AppColors.textSecondary, fontSize = AppFontSize.size13)
+            Text(
+                label,
+                modifier = Modifier.clearAndSetSemantics { },
+                color = AppColors.textSecondary,
+                fontSize = AppFontSize.size13,
+            )
             Spacer(Modifier.weight(1f))
-            Text(valueText, color = AppColors.textTertiary, fontSize = AppFontSize.sm)
+            Text(
+                valueText,
+                modifier = Modifier.clearAndSetSemantics { },
+                color = AppColors.textTertiary,
+                fontSize = AppFontSize.sm,
+            )
         }
         Slider(
             value = value.coerceIn(min, max),
             onValueChange = onChange,
             valueRange = min..max,
+            modifier = Modifier.semantics {
+                contentDescription = label
+                stateDescription = valueText
+            },
         )
     }
 }

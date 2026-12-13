@@ -28,6 +28,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,6 +44,8 @@ import com.annieplayer.annie_music.kt.features.library.LocalStaticBackdrop
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.DetailChevronLeft
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
+import com.annieplayer.annie_music.kt.widgets.PageOpenedAnnouncement
 import com.annieplayer.annie_music.kt.widgets.SkeletonLoader
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 
@@ -57,7 +61,16 @@ private val RoomTitleBottom = 34.dp
 private val RoomGridTitleTop = 8.dp
 private val RoomLeadingInset = 16.dp
 private val RoomBackFill = Color(0x24FFFFFF)
+private val RoomArtistCover = 48.dp
+private val RoomArtistPadV = 4.dp
+private val RoomArtistTextGap = 16.dp
+private val RoomArtistStarSlot = 16.dp
+private val RoomArtistColumnGap = 16.dp
+private val RoomArtistRowGap = 8.dp
+private val RoomArtistDividerStart = RoomArtistStarSlot + RoomArtistCover + RoomArtistTextGap
+private const val RoomArtistColumns = 2
 private const val RoomTitleSize = 17f
+private const val RoomArtistTitleSize = 17f
 
 @Composable
 fun NewTabRoomScreen(
@@ -105,12 +118,19 @@ fun NewTabRoomScreen(
                         onMore = onMore,
                     )
 
+                    room.kind == NewTabSectionKind.Artists -> RoomArtistList(
+                        title = title,
+                        items = room.items,
+                        onOpenTarget = onOpenTarget,
+                    )
+
                     else -> RoomCardGrid(
                         title = title,
                         items = room.items,
                         onOpenTarget = onOpenTarget,
                     )
                 }
+                PageOpenedAnnouncement(route.title)
                 RoomTopBar(onClose = requestClose)
             }
         }
@@ -131,7 +151,8 @@ internal fun RoomTopBar(onClose: () -> Unit) {
                 .size(RoomBackSize)
                 .clip(CircleShape)
                 .background(RoomBackFill)
-                .clickableRipple(onClose),
+                .clickableRipple(onClose)
+                .semantics { contentDescription = "返回" },
             contentAlignment = Alignment.Center,
         ) {
             DetailChevronLeft(
@@ -167,6 +188,79 @@ private fun RoomSongList(
                 onMore = { onMore(song) },
             )
         }
+    }
+}
+
+@Composable
+private fun RoomArtistList(
+    title: String,
+    items: List<NewTabItem>,
+    onOpenTarget: (HomeTarget) -> Unit,
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(RoomArtistColumns),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = RoomSidePadding,
+            end = RoomSidePadding,
+            bottom = AppSpacing.bottomBarInset,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(RoomArtistColumnGap),
+        verticalArrangement = Arrangement.spacedBy(RoomArtistRowGap),
+    ) {
+        item(key = "title", span = { GridItemSpan(maxLineSpan) }) {
+            RoomTitle(text = title, topPadding = RoomGridTitleTop)
+        }
+        items(items, key = { it.key }) { item ->
+            RoomArtistCell(
+                item = item,
+                onClick = { item.target?.let(onOpenTarget) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoomArtistCell(item: NewTabItem, onClick: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .a11yRowLabel(if (item.subtitle.isBlank()) item.title else "${item.title}，${item.subtitle}")
+                .clickableRipple(onClick)
+                .padding(
+                    start = RoomArtistStarSlot,
+                    top = RoomArtistPadV,
+                    bottom = RoomArtistPadV,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(RoomArtistCover)
+                    .clip(CircleShape)
+                    .background(AppColors.whiteA03),
+            ) {
+                NewTabCover(url = item.cover, placeholderSize = 16.sp)
+            }
+            Text(
+                text = item.title,
+                color = AppColors.white,
+                fontSize = RoomArtistTitleSize.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = RoomArtistTextGap),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = RoomArtistDividerStart, end = RoomSidePadding)
+                .height(AppleDividerStroke)
+                .background(AppleSeparator),
+        )
     }
 }
 

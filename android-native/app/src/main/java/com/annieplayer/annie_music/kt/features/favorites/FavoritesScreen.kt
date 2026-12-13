@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +50,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.AppTopBar
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.HeartGlyph
 import com.annieplayer.annie_music.kt.widgets.SegmentedPill
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
@@ -174,7 +176,7 @@ fun FavoritesScreen(
                             onClick = { open(FavSection.playlists) },
                         ) {
                             LocalCategoryGlyph(
-                                kind = LocalCategory.folder,
+                                kind = LocalCategory.playlist,
                                 modifier = Modifier.size(AppIconSize.icon24),
                                 tint = AppColors.white70,
                             )
@@ -225,6 +227,7 @@ private fun FavEntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(EntryRowHeight)
+            .a11yRowLabel(if (count.isBlank()) title else "$title，$count")
             .clickableRipple(onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {

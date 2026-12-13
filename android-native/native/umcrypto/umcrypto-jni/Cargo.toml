@@ -1,0 +1,16 @@
+[package]
+name = "umcrypto-jni"
+description = "JNI bindings for um_crypto (libumcrypto.so)."
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "umcrypto"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+umc_qmc = { path = "../um_crypto/qmc" }
+umc_utils = { path = "../um_crypto/utils" }
+serde_json = "1.0"
+jni = "0.22"

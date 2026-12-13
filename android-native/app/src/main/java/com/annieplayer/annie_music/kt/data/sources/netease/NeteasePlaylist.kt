@@ -13,6 +13,16 @@ import com.annieplayer.annie_music.kt.data.sources.common.jsTruthy
 // 网易云歌单（详情 200 条一档批量补全）
 // ================================================================================================
 
+internal fun neteaseTrackIdRequests(trackIds: List<Map<String, Any?>>): List<Map<String, Any?>> =
+    trackIds.map { t ->
+        val id = t["id"]
+        val v = t["v"]
+        mapOf<String, Any?>(
+            "id" to if (id is Number) id.toLong() else 0L,
+            "v" to if (v is Number) v.toInt() else 0,
+        )
+    }
+
 private suspend fun _fetchNeteaseSongDetails(chunk: List<Map<String, Any?>>): List<Song> {
     return try {
         val data = httpPostJson(
@@ -90,16 +100,7 @@ suspend fun getNeteasePlaylist(playlistId: String): Playlist? {
         var i = 0
         while (i < trackIds.size) {
             val end = if (i + chunkSize < trackIds.size) i + chunkSize else trackIds.size
-            chunks.add(
-                trackIds.subList(i, end).map { t ->
-                    val id = t["id"]
-                    val v = t["v"]
-                    mapOf<String, Any?>(
-                        "id" to if (id is Number) id.toInt() else 0,
-                        "v" to if (v is Number) v.toInt() else 0,
-                    )
-                },
-            )
+            chunks.add(neteaseTrackIdRequests(trackIds.subList(i, end)))
             i += chunkSize
         }
 

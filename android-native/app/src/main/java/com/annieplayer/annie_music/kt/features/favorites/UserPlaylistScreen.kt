@@ -1,7 +1,14 @@
 package com.annieplayer.annie_music.kt.features.favorites
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -36,13 +44,27 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -87,26 +109,30 @@ import com.annieplayer.annie_music.kt.data.local.LocalTrackMeta
 import com.annieplayer.annie_music.kt.data.model.MusicPlatform
 import com.annieplayer.annie_music.kt.data.model.Quality
 import com.annieplayer.annie_music.kt.data.model.Song
+import com.annieplayer.annie_music.kt.data.model.DownloadStatus
 import com.annieplayer.annie_music.kt.data.playQualityLabelOf
 import com.annieplayer.annie_music.kt.features.downloads.batchDownloadQualities
 import com.annieplayer.annie_music.kt.features.downloads.downloadOneAndRegister
 import com.annieplayer.annie_music.kt.features.library.LocalSongRow
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
+import com.annieplayer.annie_music.kt.ui.theme.AppEasing
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppFontWeight
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
+import com.annieplayer.annie_music.kt.ui.theme.AppSize
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.ui.theme.ColorPalette
 import com.annieplayer.annie_music.kt.widgets.CoverPaletteBackdrop
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.DetailPlayAllPill
 import com.annieplayer.annie_music.kt.widgets.DetailRoundIconButton
 import com.annieplayer.annie_music.kt.widgets.DetailTopBar
+import com.annieplayer.annie_music.kt.widgets.pageEnteredLabel
 import com.annieplayer.annie_music.kt.widgets.DownloadIconPlaceholder
 import com.annieplayer.annie_music.kt.widgets.HeaderPillButton
 import com.annieplayer.annie_music.kt.widgets.LocalDetailQualityPickerHost
-import com.annieplayer.annie_music.kt.widgets.SelectModeActions
 import com.annieplayer.annie_music.kt.widgets.blockTouches
 import com.annieplayer.annie_music.kt.widgets.heroCoverFade
 import com.annieplayer.annie_music.kt.widgets.MultiSelectDownloadBar
@@ -117,14 +143,34 @@ import com.annieplayer.annie_music.kt.widgets.ResumePlayingPill
 import com.annieplayer.annie_music.kt.widgets.SongTile
 import com.annieplayer.annie_music.kt.widgets.SongTrackRow
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
+import com.annieplayer.annie_music.kt.widgets.LocalSelectionBottomEdge
+import com.annieplayer.annie_music.kt.widgets.LocalSelectionDragRegistry
+import com.annieplayer.annie_music.kt.widgets.bindTo
+import com.annieplayer.annie_music.kt.widgets.TrackReorderHandle
+import com.annieplayer.annie_music.kt.widgets.TrackReorderOverlay
+import com.annieplayer.annie_music.kt.widgets.TrackReorderSettleWatcher
+import com.annieplayer.annie_music.kt.widgets.TrackReorderShift
+import com.annieplayer.annie_music.kt.widgets.TrackReorderState
 import com.annieplayer.annie_music.kt.widgets.rememberCoverPalette
 import com.annieplayer.annie_music.kt.widgets.rememberPlayingRowVisible
+import com.annieplayer.annie_music.kt.widgets.rememberSelectionHost
+import com.annieplayer.annie_music.kt.widgets.ReorderBridge
 import com.annieplayer.annie_music.kt.widgets.selectPillFill
+import com.annieplayer.annie_music.kt.widgets.SelectionHostActions
 import com.annieplayer.annie_music.kt.widgets.shortScrollbar
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToInt
 
 /** 封面 hero 边长 = 屏宽的六成，与在线歌单详情同一比例 */
 private const val HeroCoverFraction = 0.58f
+
+/** 排序拖动时的边缘滚动触发带 */
+private val ReorderEdgeZone = 72.dp
+
+/** 排序拖动时的边缘滚动上限速度 */
+private val ReorderScrollSpeed = 900.dp
 
 private fun mmssText(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)
 
@@ -167,8 +213,9 @@ fun UserPlaylistScreen(
     val playback by playerViewModel.state.collectAsState()
     val tasks by downloadViewModel.state.collectAsState()
 
-    var selectMode by remember { mutableStateOf(false) }
-    val selectedIds = remember { mutableStateListOf<String>() }
+    val selection = rememberSelectionHost(isTop)
+    val selectMode = selection.active
+    val selectedIds = selection.ids
     var batchPickerVisible by remember { mutableStateOf(false) }
     var batchDownloading by remember { mutableStateOf(false) }
     var batchProgress by remember { mutableStateOf("") }
@@ -178,18 +225,11 @@ fun UserPlaylistScreen(
 
     // 面板收起时把多选状态复位，避免删完歌单又打开另一个还是多选态
     LaunchedEffect(playlistId) {
-        selectMode = false
-        selectedIds.clear()
-    }
-
-    // 页内状态回退只到「退出多选」这一层；出栈由 AppShell 的统一裁决做（§7.3）
-    BackHandler(enabled = isTop && selectMode) {
-        selectMode = false
-        selectedIds.clear()
+        selection.exit()
     }
 
     fun toggleSelect(id: String) {
-        if (!selectedIds.remove(id)) selectedIds.add(id)
+        selection.toggle(id)
     }
 
     val heroCoverBytes = remember(snapshot, playlistId) {
@@ -209,6 +249,54 @@ fun UserPlaylistScreen(
     val coverPalette = bytesPalette ?: urlPalette
     PageTintEffect(uiViewModel, coverPalette, coverUrl = fallbackCoverUrl)
     val heroListState = rememberLazyListState()
+
+    val rowPx = with(LocalDensity.current) { AppSize.detailRowHeight.toPx() }
+    val topGapPx = with(LocalDensity.current) { 16.dp.toPx() }
+    val bottomGapPx = with(LocalDensity.current) { 16.dp.toPx() }
+    var pendingAnchor by remember { mutableStateOf<IntArray?>(null) }
+
+    LaunchedEffect(songs, pendingAnchor) {
+        val anchor = pendingAnchor ?: return@LaunchedEffect
+        pendingAnchor = null
+        heroListState.requestScrollToItem(anchor[0], anchor[1])
+    }
+    val topBarBottomPx = remember { mutableFloatStateOf(0f) }
+    val bottomEdge = LocalSelectionBottomEdge.current
+    val dragRegistry = LocalSelectionDragRegistry.current
+    val screenHeightPx = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.height.toFloat()
+    }
+
+    val reorder = remember {
+        TrackReorderState(
+            rowHeightPx = rowPx,
+            clampTop = { dragRegistry?.band()?.top ?: 0f },
+            clampBottom = { bottomEdge.px ?: screenHeightPx },
+        )
+    }
+    TrackReorderSettleWatcher(reorder)
+    val reorderBridge = reorder.bindTo(songs.size) { from, to ->
+        pendingAnchor = intArrayOf(
+            heroListState.firstVisibleItemIndex,
+            heroListState.firstVisibleItemScrollOffset,
+        )
+        val next = songs.toMutableList().apply { add(to, removeAt(from)) }
+        favoriteViewModel.reorderUserPlaylist(playlistId, next)
+    }
+    reorderBridge.scrollBy = { delta -> heroListState.dispatchRawDelta(delta) }
+    reorderBridge.topEdge = { topBarBottomPx.floatValue + topGapPx }
+    reorderBridge.bottomEdge = { (bottomEdge.px ?: screenHeightPx) - bottomGapPx }
+    reorderBridge.scrollBy = { delta -> heroListState.dispatchRawDelta(delta) }
+    reorderBridge.topEdge = { topBarBottomPx.floatValue + topGapPx }
+    reorderBridge.bottomEdge = { (bottomEdge.px ?: screenHeightPx) - bottomGapPx }
+
+    SideEffect { dragRegistry?.reorder = reorderBridge }
+    DisposableEffect(dragRegistry, reorderBridge) {
+        onDispose {
+            if (dragRegistry?.reorder === reorderBridge) dragRegistry.reorder = null
+        }
+    }
+
     val resumeScope = rememberCoroutineScope()
     val playingRowIndex = remember(songs, playback.currentSong?.id) {
         val cur = playback.currentSong?.id
@@ -242,8 +330,7 @@ fun UserPlaylistScreen(
         ApplePrefetch.drain()
         batchDownloading = false
         batchProgress = ""
-        selectMode = false
-        selectedIds.clear()
+        selection.exit()
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -255,6 +342,9 @@ fun UserPlaylistScreen(
         val density = LocalDensity.current
         var heroHeightPx by remember { mutableStateOf(0) }
         var barBottomPx by remember { mutableStateOf(0) }
+        LaunchedEffect(barBottomPx) {
+            topBarBottomPx.floatValue = barBottomPx.toFloat()
+        }
         val heroOffset by remember(heroListState, heroHeightPx) {
             derivedStateOf {
                 val first = heroListState.layoutInfo.visibleItemsInfo.firstOrNull()
@@ -299,31 +389,28 @@ fun UserPlaylistScreen(
                         }
                     }
                     itemsIndexed(songs, key = { _, s -> "${s.platform}:${s.id}" }) { index, song ->
+                        val isDragged = index == reorder.from
+                        val shift = TrackReorderShift(reorder, index)
                         val localMeta = if (song.platform == MusicPlatform.local) {
                             localLibraryMetaOf(song)
                         } else {
                             null
                         }
-                        val subtitle = if (localMeta != null) {
-                            listOfNotNull(
-                                localMeta.artistDisplay.takeIf { it.isNotBlank() },
-                                localMeta.album.takeIf {
-                                    it.isNotBlank() && it != localMeta.folderName
-                                },
-                            ).joinToString(" · ").ifEmpty { localMeta.folderName }
-                        } else {
-                            listOfNotNull(
-                                song.artist.takeIf { it.isNotBlank() },
-                                song.album?.takeIf { it.isNotBlank() },
-                            ).joinToString(" · ")
-                        }
-                        SongTrackRow(
+                        PlaylistSongRow(
                             song = song,
-                            subtitle = subtitle,
                             index = index,
                             playing = playback.currentSong?.id == song.id &&
                                 playback.currentSong?.platform == song.platform,
                             playingTint = coverPalette.readablePrimary(),
+                            selectMode = selectMode,
+                            selected = selectedIds.contains(song.id),
+                            dragging = isDragged,
+                            downloadStatus = tasks[song.id]?.status,
+                            leading = if (!selectMode) {
+                                null
+                            } else {
+                                { TrackReorderHandle(index = index, dragging = isDragged) }
+                            },
                             onClick = { playerViewModel.setQueue(liveSongs, index) },
                             onMore = {
                                 uiViewModel.setSongActionsVisible(
@@ -332,38 +419,44 @@ fun UserPlaylistScreen(
                                     playlistId,
                                 )
                             },
-                            selectMode = selectMode,
-                            selected = selectedIds.contains(song.id),
                             onToggleSelect = { toggleSelect(song.id) },
-                            downloadStatus = tasks[song.id]?.status,
+                            modifier = Modifier
+                                .zIndex(if (isDragged) 1f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragged) reorder.offset else shift
+                                    alpha = if (isDragged) 0f else 1f
+                                },
                         )
                     }
                 }
-                if (selectMode) {
-                    // 在线歌单：批量下载；本地歌单：批量移除（本地文件下载没意义）
-                    if (playlist?.scope == PlaylistScope.online) {
-                        MultiSelectDownloadBar(
-                            selectedCount = selectedIds.size,
-                            total = songs.size,
-                            downloading = batchDownloading,
-                            progressText = batchProgress,
-                            onDownload = { if (selectedIds.isNotEmpty()) batchPickerVisible = true },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    } else {
-                        MultiSelectRemoveBar(
-                            selectedCount = selectedIds.size,
-                            onRemove = {
-                                val picked = songs.filter { selectedIds.contains(it.id) }
-                                if (picked.isNotEmpty()) {
-                                    favoriteViewModel.removeSongsFromUserPlaylist(playlistId, picked)
-                                    selectMode = false
-                                    selectedIds.clear()
-                                }
-                            },
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    }
+                if (selectMode && playlist?.scope == PlaylistScope.online) {
+                    MultiSelectDownloadBar(
+                        selectedCount = selectedIds.size,
+                        total = songs.size,
+                        downloading = batchDownloading,
+                        progressText = batchProgress,
+                        onDownload = { if (selectedIds.isNotEmpty()) batchPickerVisible = true },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+
+                TrackReorderOverlay(reorder, songs.size) { overlayIndex ->
+                    val overlaySong = songs.getOrNull(overlayIndex) ?: return@TrackReorderOverlay
+                    PlaylistSongRow(
+                        song = overlaySong,
+                        index = overlayIndex,
+                        playing = playback.currentSong?.id == overlaySong.id &&
+                            playback.currentSong?.platform == overlaySong.platform,
+                        playingTint = coverPalette.readablePrimary(),
+                        selectMode = selectMode,
+                        selected = selectedIds.contains(overlaySong.id),
+                        dragging = true,
+                        downloadStatus = tasks[overlaySong.id]?.status,
+                        leading = { TrackReorderHandle(index = overlayIndex, dragging = true) },
+                        onClick = {},
+                        onMore = {},
+                        onToggleSelect = {},
+                    )
                 }
 
                 if (!selectMode) {
@@ -514,8 +607,7 @@ fun UserPlaylistScreen(
                         val picked = songs.filter { selectedIds.contains(it.id) }
                         if (picked.isNotEmpty()) {
                             favoriteViewModel.removeSongsFromUserPlaylist(playlistId, picked)
-                            selectMode = false
-                            selectedIds.clear()
+                            selection.exit()
                         }
                     },
                     modifier = Modifier.onSizeChanged { heroHeightPx = it.height },
@@ -532,6 +624,7 @@ fun UserPlaylistScreen(
             DetailTopBar(
                 onClose = onClose,
                 topInset = false,
+                announceAs = pageEnteredLabel("歌单", playlist?.name.orEmpty()),
                 leading = {
                 Box(
                     modifier = Modifier
@@ -548,22 +641,32 @@ fun UserPlaylistScreen(
                 }
             },
             actions = {
-                    SelectModeActions(
-                        selectMode = selectMode,
-                        selectedAll = songs.isNotEmpty() && selectedIds.size == songs.size,
-                        onToggleSelectAll = {
-                            if (selectedIds.size == songs.size) {
-                                selectedIds.clear()
-                            } else {
-                                selectedIds.clear()
-                                selectedIds.addAll(songs.map { it.id })
-                            }
-                        },
-                        onToggleSelectMode = {
-                            selectMode = !selectMode
-                            selectedIds.clear()
-                        },
+                    SelectionHostActions(
+                        state = selection,
+                        allIds = songs.map { it.id },
                         palette = coverPalette,
+                        leading = if (playlist?.scope == PlaylistScope.local &&
+                            selectedIds.isNotEmpty()
+                        ) {
+                            {
+                                HeaderPillButton(
+                                    label = "移除",
+                                    onClick = {
+                                        val picked = songs.filter { selectedIds.contains(it.id) }
+                                        if (picked.isNotEmpty()) {
+                                            favoriteViewModel.removeSongsFromUserPlaylist(
+                                                playlistId,
+                                                picked,
+                                            )
+                                            selection.exit()
+                                        }
+                                    },
+                                    fill = selectFill,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     )
                     if (!selectMode && playlist?.scope == PlaylistScope.online) {
                         HeaderPillButton(
@@ -586,45 +689,49 @@ fun UserPlaylistScreen(
     }
 }
 
-/** 本地歌单的底部条：只做「批量移除」（本地文件没有下载这回事） */
 @Composable
-private fun MultiSelectRemoveBar(
-    selectedCount: Int,
-    onRemove: () -> Unit,
+private fun PlaylistSongRow(
+    song: Song,
+    index: Int,
+    playing: Boolean,
+    playingTint: androidx.compose.ui.graphics.Color,
+    selectMode: Boolean,
+    selected: Boolean,
+    dragging: Boolean,
+    downloadStatus: DownloadStatus?,
+    leading: (@Composable () -> Unit)?,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+    onToggleSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val enabled = selectedCount > 0
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp8)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(AppColors.surface95)
-            .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp10),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = if (enabled) "已选 $selectedCount 首" else "选择要移除的歌曲",
-            color = if (enabled) AppColors.white else AppColors.white38,
-            fontSize = AppFontSize.size13,
-            modifier = Modifier.weight(1f),
-        )
-        Box(
-            modifier = Modifier
-                .then(if (enabled) Modifier.clickableRipple(onRemove) else Modifier)
-                .clip(RoundedCornerShape(percent = 50))
-                .background(if (enabled) AppColors.danger else AppColors.whiteA05)
-                .padding(horizontal = AppSpacing.sp16, vertical = AppSpacing.sp6),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "移除",
-                color = if (enabled) AppColors.white else AppColors.textDisabled,
-                fontSize = AppFontSize.size13,
-                fontWeight = AppFontWeight.semiBold,
-            )
-        }
+    val localMeta = if (song.platform == MusicPlatform.local) localLibraryMetaOf(song) else null
+    val subtitle = if (localMeta != null) {
+        listOfNotNull(
+            localMeta.artistDisplay.takeIf { it.isNotBlank() },
+            localMeta.album.takeIf { it.isNotBlank() && it != localMeta.folderName },
+        ).joinToString(" · ").ifEmpty { localMeta.folderName }
+    } else {
+        listOfNotNull(
+            song.artist.takeIf { it.isNotBlank() },
+            song.album?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
     }
+    SongTrackRow(
+        song = song,
+        subtitle = subtitle,
+        index = index,
+        playing = playing,
+        playingTint = playingTint,
+        onClick = onClick,
+        onMore = onMore,
+        selectMode = selectMode,
+        selected = selected,
+        onToggleSelect = onToggleSelect,
+        downloadStatus = downloadStatus,
+        leading = leading,
+        modifier = modifier,
+    )
 }
 
 /** hero：封面 + 名称 + `N 首` + 动作行（删除 / 播放全部 / 下载） */

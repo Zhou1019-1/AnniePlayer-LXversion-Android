@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +66,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.MusicNoteGlyph
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.SearchBarField
 import com.annieplayer.annie_music.kt.widgets.SegmentedPill
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
@@ -153,6 +155,7 @@ internal fun ColumnScope.FavArtistsBody(
     LocalSortRow(
         hint = "共 ${ordered.size} 位",
         sortLabel = if (byName) "名字" else "收藏时间",
+        sortNextLabel = if (byName) "收藏时间" else "名字",
         onCycleSort = {
             if (byName) pref.setMode(FAV_SORT_ADDED, false) else pref.setMode(FAV_SORT_NAME, true)
         },
@@ -185,10 +188,21 @@ internal fun ColumnScope.FavArtistsBody(
             }
             items(ordered, key = { "favA:${it.key}" }) { artist ->
                 val stat = stats[artist.name]
+                val subtitle = when {
+                    mode != FavoriteMode.local -> artist.platform.label
+                    stat != null -> "${stat.songs} 首 · ${stat.albums} 张专辑"
+                    tracks.isEmpty() -> ""
+                    else -> "曲库里已没有这位艺人的歌"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(AppRadius.r8))
+                        .a11yRowLabel(
+                            listOf(artist.name.ifEmpty { "未知艺人" }, subtitle)
+                                .filter { it.isNotEmpty() }
+                                .joinToString("，"),
+                        )
                         .clickableRipple { onOpenArtist(artist) }
                         .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp8),
                     verticalAlignment = Alignment.CenterVertically,
@@ -216,12 +230,6 @@ internal fun ColumnScope.FavArtistsBody(
                         // 副标题：在线只有平台名；本地要等曲库读出来才算得清。
                         // 曲库为空时（还没读完 / 本来就没有本地文件）**不下结论** —— 否则第一帧会
                         // 对每位艺人都显示「曲库里已没有这位艺人的歌」。
-                        val subtitle = when {
-                            mode != FavoriteMode.local -> artist.platform.label
-                            stat != null -> "${stat.songs} 首 · ${stat.albums} 张专辑"
-                            tracks.isEmpty() -> ""
-                            else -> "曲库里已没有这位艺人的歌"
-                        }
                         if (subtitle.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(AppSpacing.sp2))
                             Text(
@@ -317,6 +325,11 @@ internal fun ColumnScope.FavAlbumsBody(
         sortLabel = when (sort) {
             FAV_SORT_ADDED -> "收藏时间"
             FAV_SORT_RELEASE -> "发行日期"
+            else -> "名字"
+        },
+        sortNextLabel = when (sort) {
+            FAV_SORT_NAME -> "收藏时间"
+            FAV_SORT_ADDED -> "发行日期"
             else -> "名字"
         },
         onCycleSort = {
@@ -486,6 +499,7 @@ internal fun ColumnScope.FavPlaylistsBody(
     LocalSortRow(
         hint = "共 ${ordered.size} 个",
         sortLabel = if (byName) "名字" else "收藏时间",
+        sortNextLabel = if (byName) "收藏时间" else "名字",
         onCycleSort = {
             if (byName) pref.setMode(FAV_SORT_ADDED, false) else pref.setMode(FAV_SORT_NAME, true)
         },

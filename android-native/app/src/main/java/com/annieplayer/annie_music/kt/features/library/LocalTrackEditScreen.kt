@@ -49,6 +49,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,11 +73,13 @@ import com.annieplayer.annie_music.kt.data.local.tag.CoverBytes
 import com.annieplayer.annie_music.kt.data.local.tag.TagBag
 import com.annieplayer.annie_music.kt.data.local.tag.WriteResult
 import com.annieplayer.annie_music.kt.data.local.warnings
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppFontSize
 import com.annieplayer.annie_music.kt.ui.theme.AppIconSize
 import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
+import com.annieplayer.annie_music.kt.widgets.a11yRowLabel
 import com.annieplayer.annie_music.kt.widgets.clickableRipple
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -304,6 +313,13 @@ fun LocalTrackEditScreen(
                             // 没改动 = 灰（点不动）；保存中同样灰，避免连点写两遍
                             enabled = dirty && !saving && writable && !blocking,
                             loading = saving,
+                            stateText = when {
+                                saving -> "正在保存"
+                                !writable -> "当前格式不支持写入"
+                                blocking -> "还有未完成的编辑"
+                                dirty -> "有未保存的改动"
+                                else -> "没有改动"
+                            },
                             onClick = { doSave() },
                         )
                     },
@@ -474,7 +490,7 @@ fun LocalTrackEditScreen(
                         onChange = { form = form.copy(lyric = it) },
                     )
 
-                    Spacer(modifier = Modifier.height(AppSpacing.sheetBottomInset))
+                    Spacer(modifier = Modifier.height(AdaptiveLayout.sheetBottomInset()))
                 }
         }
 
@@ -702,7 +718,8 @@ private fun LyricMultiField(lyric: String, onChange: (String) -> Unit) {
                 onValueChange = onChange,
                 modifier = Modifier
                     .fillMaxSize()
-                    .onFocusChanged { focused = it.isFocused },
+                    .onFocusChanged { focused = it.isFocused }
+                    .semantics { contentDescription = "歌词" },
                 textStyle = TextStyle(
                     color = AppColors.textPrimary,
                     fontSize = AppFontSize.size13,
@@ -715,6 +732,7 @@ private fun LyricMultiField(lyric: String, onChange: (String) -> Unit) {
                         if (lyric.isEmpty()) {
                             Text(
                                 text = "粘贴或输入 LRC 歌词，例如\n[00:00.00]第一行",
+                                modifier = Modifier.clearAndSetSemantics { },
                                 color = AppColors.textTertiary,
                                 fontSize = AppFontSize.size13,
                                 lineHeight = 20.sp,
@@ -746,6 +764,7 @@ private fun TopTextAction(
         modifier = Modifier
             .size(44.dp)
             .clip(RoundedCornerShape(AppRadius.pill))
+            .a11yRowLabel(text)
             .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
@@ -771,12 +790,19 @@ private fun TopIconAction(
     enabled: Boolean,
     onClick: () -> Unit,
     loading: Boolean = false,
+    stateText: String? = null,
 ) {
     Box(
         modifier = Modifier
             .size(44.dp)
             .clip(RoundedCornerShape(AppRadius.pill))
-            .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier),
+            .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+                if (stateText != null) stateDescription = stateText
+                if (!enabled) disabled()
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
@@ -788,7 +814,7 @@ private fun TopIconAction(
         } else {
             Icon(
                 imageVector = icon,
-                contentDescription = description,
+                contentDescription = null,
                 // 不可用态**不用灰色**：同一枚白图标、把透明度压到很低。
                 // （`whiteA25` 这类"白色档位"在本主题里实际是 70% 白，压不下去，
                 //  所以这里直接给 alpha，保证"还能看见轮廓，但明显是关着的"）
@@ -860,6 +886,7 @@ private fun MiniPillButton(
                 shape = RoundedCornerShape(AppRadius.pill),
             )
             .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier)
+            .a11yRowLabel(text)
             .padding(horizontal = AppSpacing.sp12),
         contentAlignment = Alignment.Center,
     ) {
@@ -891,6 +918,7 @@ private fun EditTextField(
     Column(modifier = modifier.padding(bottom = AppSpacing.sp12)) {
         Text(
             text = label,
+            modifier = Modifier.clearAndSetSemantics { },
             color = AppColors.textSecondary,
             fontSize = AppFontSize.size13,
             fontWeight = FontWeight.Medium,
@@ -914,7 +942,8 @@ private fun EditTextField(
                 onValueChange = onChange,
                 modifier = Modifier
                     .weight(1f)
-                    .onFocusChanged { focused = it.isFocused },
+                    .onFocusChanged { focused = it.isFocused }
+                    .semantics { contentDescription = label },
                 singleLine = true,
                 textStyle = TextStyle(
                     color = AppColors.textPrimary,
@@ -931,6 +960,7 @@ private fun EditTextField(
                         if (value.isEmpty()) {
                             Text(
                                 text = hint,
+                                modifier = Modifier.clearAndSetSemantics { },
                                 color = AppColors.textTertiary,
                                 fontSize = AppFontSize.size15,
                                 maxLines = 1,
@@ -948,6 +978,7 @@ private fun EditTextField(
                     fontSize = AppFontSize.size13,
                     modifier = Modifier
                         .clip(RoundedCornerShape(AppRadius.pill))
+                        .clearAndSetSemantics { contentDescription = "清空" }
                         .clickableRipple { onChange("") }
                         .padding(AppSpacing.sp4),
                 )
@@ -972,6 +1003,7 @@ private fun PillButton(text: String, enabled: Boolean, onClick: () -> Unit) {
                 shape = RoundedCornerShape(AppRadius.pill),
             )
             .then(if (enabled) Modifier.clickableRipple(onClick) else Modifier)
+            .a11yRowLabel(text)
             .padding(vertical = AppSpacing.sp10),
         contentAlignment = Alignment.Center,
     ) {

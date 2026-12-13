@@ -111,6 +111,8 @@ fun SongSearchResults(
     activeSongId: String? = null,
     selectedSongs: List<Song> = emptyList(),
     downloadStatusOf: (Song) -> DownloadStatus? = { null },
+    selectionMode: Boolean = selectedSongs.isNotEmpty(),
+    onLongSelect: (() -> Unit)? = null,
 ) {
     // 第 2 页起的累积结果（首页由调用方传入）
     var extras by remember { mutableStateOf(emptyList<Song>()) }
@@ -208,10 +210,11 @@ fun SongSearchResults(
         activeSongId = activeSongId,
         selectedSongs = selectedSongs,
         // 有待下载选中 -> 进入多选模式（点击 = 选择，不播放）
-        selectionMode = selectedSongs.isNotEmpty(),
+        selectionMode = selectionMode,
         onPlay = onPlay,
         onDownload = onDownload,
         onToggleSelect = onToggleSelect,
+        onLongSelect = onLongSelect,
         downloadStatusOf = downloadStatusOf,
         hasMore = hasMore,
         loadingMore = loadingMore,
@@ -248,6 +251,7 @@ private fun SongSearchList(
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongSelect: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     val shouldLoadMore by remember {
@@ -280,6 +284,7 @@ private fun SongSearchList(
                 sourceLabel = platform.label,
                 selectionMode = selectionMode,
                 downloadStatus = downloadStatusOf(song),
+                onLongSelect = onLongSelect,
             )
         }
         item(key = "songSearchFooter") {

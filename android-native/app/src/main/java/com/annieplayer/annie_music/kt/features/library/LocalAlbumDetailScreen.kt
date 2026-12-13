@@ -72,6 +72,7 @@ import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.widgets.CoverPaletteBackdrop
 import com.annieplayer.annie_music.kt.widgets.DetailHeartButton
+import com.annieplayer.annie_music.kt.widgets.pageEnteredLabel
 import com.annieplayer.annie_music.kt.widgets.DetailMotionHeroForeground
 import com.annieplayer.annie_music.kt.widgets.DetailMotionHeroVideo
 import com.annieplayer.annie_music.kt.widgets.DetailPlayAllPill
@@ -289,6 +290,7 @@ fun LocalAlbumDetailScreen(
             }
             DetailTopBar(
                 onClose = onClose,
+                announceAs = pageEnteredLabel("专辑", title),
                 actions = if (ordered.isNotEmpty()) {
                     {
                         SelectModeActions(
@@ -318,6 +320,7 @@ fun LocalAlbumDetailScreen(
                 DetailTopBar(
                     onClose = onClose,
                     topInset = false,
+                    announceAs = pageEnteredLabel("专辑", title),
                     actions = if (ordered.isNotEmpty()) {
                         {
                         SelectModeActions(
@@ -568,6 +571,7 @@ private fun LocalAlbumMotionHeroVideo(
         cover = heroCoverUrl.orEmpty(),
         tallCover = tallCover,
         motionCover = motionCover,
+        label = "专辑封面",
     )
 }
 

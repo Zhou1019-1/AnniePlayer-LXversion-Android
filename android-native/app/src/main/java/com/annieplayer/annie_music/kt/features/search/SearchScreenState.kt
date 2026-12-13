@@ -321,6 +321,10 @@ class SearchScreenState(
         selectionViewModel.toggleSong(song)
     }
 
+    fun handleBeginSelection() {
+        selectionViewModel.beginSelection()
+    }
+
     // ── 链接解析 ──
 
 }

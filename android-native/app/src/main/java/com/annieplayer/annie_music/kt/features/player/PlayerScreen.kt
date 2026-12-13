@@ -1,9 +1,16 @@
 package com.annieplayer.annie_music.kt.features.player
 
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,25 +27,33 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,14 +78,27 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.annieplayer.annie_music.kt.core.audio.AnnieAudioHolder
 import com.annieplayer.annie_music.kt.core.audio.AudioOutputController
@@ -84,6 +113,7 @@ import com.annieplayer.annie_music.kt.core.state.PlaybackProgress
 import com.annieplayer.annie_music.kt.core.state.PlayerState
 import com.annieplayer.annie_music.kt.core.state.UiState
 import com.annieplayer.annie_music.kt.data.model.AudioInfo
+import com.annieplayer.annie_music.kt.data.model.LoopMode
 import com.annieplayer.annie_music.kt.data.model.Song
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
@@ -95,15 +125,27 @@ import com.annieplayer.annie_music.kt.ui.theme.AppRadius
 import com.annieplayer.annie_music.kt.ui.theme.AppSpacing
 import com.annieplayer.annie_music.kt.ui.theme.ColorPalette
 import com.annieplayer.annie_music.kt.widgets.HeartGlyph
+import com.annieplayer.annie_music.kt.widgets.likeButtonLabel
 import com.annieplayer.annie_music.kt.widgets.MovingText
 import com.annieplayer.annie_music.kt.widgets.MusicNoteGlyph
+import com.annieplayer.annie_music.kt.widgets.PauseIcon
+import com.annieplayer.annie_music.kt.widgets.PlayIcon
+import com.annieplayer.annie_music.kt.widgets.PlayerHeroSlot
 import com.annieplayer.annie_music.kt.widgets.clickableNoRipple
+import com.annieplayer.annie_music.kt.widgets.hideWhenPageSheetOpen
+import com.annieplayer.annie_music.kt.widgets.playPauseSemantics
+import com.annieplayer.annie_music.kt.widgets.selectableSegment
 import kotlin.math.max
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /** 顶栏按钮命中区（Flutter `SizedBox(width: 34, height: 34)`） */
 private val PlayerTopBarButtonSize = 34.dp
+
+private val PlayerLandscapeTitleSize = 22.sp
+private val PlayerLandscapeTitleCompactSize = 18.sp
+private val PlayerLandscapeSideIconSize = 24.dp
 
 /** 拖拽条尺寸（Flutter `Container(width: 36, height: 4)`） */
 private val PlayerDragBarWidth = 36.dp
@@ -178,6 +220,10 @@ fun PlayerScreen(
     onPendingClear: () -> Unit = {},
     onPendingBatch: () -> Unit = {},
     onLineIndexChange: (Int) -> Unit = {},
+    landscapeLocked: Boolean = false,
+    onToggleLandscapeLock: () -> Unit = {},
+    coverAlpha: () -> Float = { 1f },
+    onCoverSlot: (PlayerHeroSlot?) -> Unit = {},
 ) {
     val song: Song? = player.currentSong
     if (song == null) {
@@ -281,11 +327,71 @@ fun PlayerScreen(
         } else {
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
         }
+        val landscape = maxWidth > maxHeight && maxWidth >= PlayerLandscapeMinWidth
+        var pagerRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        LaunchedEffect(pagerRect, pageIndex, coverSize, landscape, onCoverSlot) {
+            val rect = pagerRect
+            val coverPx = with(density) { coverSize.toPx() }
+            onCoverSlot(
+                if (landscape || rect == null || pageIndex != 0) {
+                    null
+                } else {
+                    PlayerHeroSlot(
+                        centerX = rect.center.x,
+                        centerY = rect.center.y,
+                        size = coverPx,
+                    )
+                },
+            )
+        }
+        Box(modifier = Modifier.fillMaxSize().hideWhenPageSheetOpen()) {
+        if (landscape) {
+            Box(modifier = Modifier.fillMaxSize()) {
+            PlayerLandscapeContent(
+                song = song,
+                player = player,
+                ui = ui,
+                progress = progress,
+                primary = palette.primary,
+                coverUrl = displayCover,
+                fallbackUrl = displayFallback,
+                coverFailed = coverFailed,
+                onCoverFailed = { coverFailed = true },
+                coverEntry = coverEntry,
+                songLiked = songLiked,
+                onToggleLike = { favoriteViewModel.toggleSong(song) },
+                fontScale = fontScale,
+                onOpenFontScale = { fontScaleVisible = true },
+                onClose = onClose,
+                onSeek = onSeek,
+                onDragging = onDragging,
+                onSeekEnd = onSeekEnd,
+                onTogglePlay = onTogglePlay,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onCycleLoopMode = onCycleLoopMode,
+                onOpenQueue = onOpenQueue,
+                onOpenSongActions = onOpenSongActions,
+                onToggleTranslation = onToggleTranslation,
+                onSelectTranslateLang = onSelectTranslateLang,
+                onToggleWordByWord = onToggleWordByWord,
+                onLineIndexChange = onLineIndexChange,
+                landscapeLocked = landscapeLocked,
+                onToggleLandscapeLock = onToggleLandscapeLock,
+                pendingCount = pendingDownloadCount,
+                pendingDownloading = pendingDownloading,
+                onPendingView = onPendingView,
+                onPendingClear = onPendingClear,
+                onPendingBatch = onPendingBatch,
+            )
+            }
+        } else {
         Column(modifier = columnModifier) {
             // 拖拽条 + 顶栏 + 待下载条整块实测：待下载条会临时增高，预算必须跟着它走
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    
                     .onSizeChanged { blockHeights["top"] = it.height },
             ) {
             // ── 拖拽条（对齐 RN FullPlayer dragBar） ──
@@ -334,7 +440,10 @@ fun PlayerScreen(
             // ── 封面 / 歌词翻页 ──
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxWidth().height(pagerHeight),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(pagerHeight)
+                    .onGloballyPositioned { pagerRect = it.boundsInWindow() },
                 // 预构建相邻页，使歌词页在切页前完成测量与定位（对齐 allowImplicitScrolling）
                 beyondViewportPageCount = 1,
             ) { page ->
@@ -344,7 +453,7 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .graphicsLayer {
-                                    alpha = coverEntry.value
+                                    alpha = coverEntry.value * coverAlpha()
                                     val s = 0.94f + 0.06f * coverEntry.value
                                     scaleX = s
                                     scaleY = s
@@ -356,6 +465,7 @@ fun PlayerScreen(
                                 size = coverSize,
                                 failed = coverFailed,
                                 onFailed = { coverFailed = true },
+                                label = coverA11yLabel(song),
                             )
                         }
                         if (geometry.tier != PlayerPageTier.noChip) {
@@ -371,11 +481,12 @@ fun PlayerScreen(
                                         start = AppSpacing.screenPaddingH,
                                         end = AppSpacing.screenPaddingH,
                                         bottom = geometry.chipBottomInset,
-                                    ),
+                                    )
                             )
                         }
                     }
                 } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     PlayerLyricsView(
                         songId = song.id,
                         lyric = song.lyric,
@@ -391,7 +502,7 @@ fun PlayerScreen(
                         onSelectTranslateLang = onSelectTranslateLang,
                         fontScale = fontScale,
                         primary = palette.primary,
-                        viewportHeight = screenH,
+                        viewportHeight = pagerHeight,
                         onSeek = onSeek,
                         onOpenFontScale = { fontScaleVisible = true },
                         onToggleTranslation = onToggleTranslation,
@@ -399,6 +510,7 @@ fun PlayerScreen(
                         onToggleWordByWord = onToggleWordByWord,
                         onLineIndexChange = onLineIndexChange,
                     )
+                    }
                 }
             }
 
@@ -409,6 +521,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = AppSpacing.screenPaddingH)
+                    
                     .onSizeChanged { blockHeights["title"] = it.height },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -429,6 +542,7 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .clickableNoRipple { favoriteViewModel.toggleSong(song) }
+                        .semantics { contentDescription = likeButtonLabel(songLiked) }
                         .padding(AppSpacing.sp8),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -441,6 +555,7 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .clickableNoRipple { onOpenSongActions() }
+                        .semantics { contentDescription = "歌曲操作" }
                         .padding(AppSpacing.sp8),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -457,6 +572,7 @@ fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = AppSpacing.screenPaddingH)
+                        
                         .onSizeChanged { blockHeights["artist"] = it.height },
                 ) {
                     Text(
@@ -474,6 +590,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    
                     .onSizeChanged { blockHeights["progress"] = it.height },
             ) {
                 PlayerProgressBarHost(
@@ -495,6 +612,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    
                     .onSizeChanged { blockHeights["controls"] = it.height },
             ) {
                 PlayerControlsBar(
@@ -514,6 +632,7 @@ fun PlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        
                         .onSizeChanged { blockHeights["volume"] = it.height },
                 ) {
                     PlayerVolumePlaceholder()
@@ -522,6 +641,8 @@ fun PlayerScreen(
 
             Spacer(modifier = Modifier.height(AppSpacing.sp18))
             PlayerElasticSpacer(elastic = !geometry.scroll)
+        }
+        }
         }
 
         // ── 歌词字号面板（底部浮层） ──
@@ -580,7 +701,8 @@ private fun PlayerTopBar(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .size(PlayerTopBarButtonSize)
-                .clickableNoRipple { onClose() },
+                .clickableNoRipple { onClose() }
+                .semantics { contentDescription = "收起播放页" },
             contentAlignment = Alignment.Center,
         ) {
             PlayerChevronDownGlyph(modifier = Modifier.size(AppIconSize.icon22), tint = AppColors.white70)
@@ -619,6 +741,7 @@ private fun PlayerDeviceButton(
             .clip(RoundedCornerShape(AppRadius.pill))
             .background(Color.White.copy(alpha = 0.08f))
             .clickableNoRipple(onClick)
+            .semantics { contentDescription = "输出设备：${name.ifEmpty { "未知" }}，点按切换" }
             .padding(horizontal = AppSpacing.sp8, vertical = AppSpacing.sp4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -634,7 +757,7 @@ private fun PlayerDeviceButton(
             speed = 60f,
             pingPong = true,
             style = labelStyle,
-            modifier = Modifier.widthIn(max = 56.dp),
+            modifier = Modifier.widthIn(max = 56.dp).clearAndSetSemantics { },
         )
     }
 }
@@ -668,7 +791,7 @@ private fun PlayerToggleSegment(label: String, active: Boolean, onClick: () -> U
         modifier = Modifier
             .clip(RoundedCornerShape(AppRadius.r11))
             .background(if (active) AppColors.whiteA15 else Color.Transparent)
-            .clickableNoRipple(onClick)
+            .selectableSegment(label = label, isSelected = active, onClick = onClick)
             .padding(horizontal = AppSpacing.sp12, vertical = AppSpacing.sp4),
         contentAlignment = Alignment.Center,
     ) {
@@ -681,6 +804,11 @@ private fun PlayerToggleSegment(label: String, active: Boolean, onClick: () -> U
     }
 }
 
+private fun coverA11yLabel(song: Song): String {
+    val album = song.album.orEmpty().trim()
+    return if (album.isEmpty()) "专辑封面" else "专辑封面，专辑 $album"
+}
+
 /** 封面：圆角 16；加载失败先尝试远端兜底，再回退为音符占位（对齐 Flutter `_buildCoverImage`） */
 @Composable
 private fun PlayerCoverImage(
@@ -689,6 +817,7 @@ private fun PlayerCoverImage(
     size: Dp,
     failed: Boolean,
     onFailed: () -> Unit,
+    label: String? = null,
 ) {
     var useFallback by remember(coverUrl) { mutableStateOf(false) }
     val url = if (useFallback) fallbackUrl else coverUrl
@@ -698,7 +827,14 @@ private fun PlayerCoverImage(
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(AppRadius.r16))
-                .background(AppColors.whiteA05),
+                .background(AppColors.whiteA05)
+                .then(
+                    if (label == null) {
+                        Modifier
+                    } else {
+                        Modifier.semantics { contentDescription = label }
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             MusicNoteGlyph(
@@ -711,7 +847,7 @@ private fun PlayerCoverImage(
 
     AsyncImage(
         model = url,
-        contentDescription = null,
+        contentDescription = label,
         contentScale = ContentScale.Crop,
         onError = {
             if (!useFallback && fallbackUrl.isNotEmpty() && fallbackUrl != coverUrl) {
@@ -766,6 +902,7 @@ private fun PlayerAudioInfoChip(
                     maxWidth = pillMaxWidth,
                     resetKey = resetKey to "format",
                     glyph = AudioPillGlyph.source,
+                    a11yLabel = "输入：${spokenAudioSpec(formatLabel)}",
                 )
             }
             if (formatLabel.isNotEmpty() && outputLabel.isNotEmpty()) {
@@ -778,6 +915,7 @@ private fun PlayerAudioInfoChip(
                     maxWidth = pillMaxWidth,
                     resetKey = resetKey to "output",
                     glyph = AudioPillGlyph.output,
+                    a11yLabel = "输出：${spokenAudioSpec(outputLabel)}",
                 )
             }
         }
@@ -800,6 +938,7 @@ private fun AudioInfoPill(
     maxWidth: Dp,
     resetKey: Any,
     glyph: AudioPillGlyph,
+    a11yLabel: String,
 ) {
     val labelStyle = TextStyle(
         color = AppColors.white,
@@ -814,6 +953,7 @@ private fun AudioInfoPill(
             .widthIn(max = maxWidth)
             .clip(RoundedCornerShape(AppRadius.pill))
             .background(Color.White.copy(alpha = 0.14f))
+            .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
             .padding(horizontal = AppSpacing.sp10, vertical = AppSpacing.sp4),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -843,7 +983,7 @@ private fun AudioInfoPill(
                 speed = 90f,
                 pingPong = true,
                 style = labelStyle,
-                modifier = Modifier.widthIn(max = windowWidth),
+                modifier = Modifier.widthIn(max = windowWidth).clearAndSetSemantics { },
             )
         }
     }
@@ -923,6 +1063,16 @@ private fun audioInfoLabel(info: AudioInfo): String {
     }.filter { it.isNotEmpty() }.joinToString(" / ")
     return listOf(info.codec, quality).filter { it.isNotEmpty() }.joinToString(" · ")
 }
+
+private fun spokenAudioSpec(text: String): String = text
+    .replace("→", " 转 ")
+    .replace("·", "，")
+    .replace("/", "，")
+    .replace("kHz", "千赫兹")
+    .replace("MHz", "兆赫兹")
+    .replace("kbps", "千比特每秒")
+    .replace("Bit", "位")
+    .replace("float", "浮点")
 
 /** 「⋮」：MoreVert 的可用性在核心图标集中不确定，自绘三个圆点（对齐 26dp white60） */
 @Composable
@@ -1030,4 +1180,554 @@ private fun PlayerProgressBarHost(
         onDragging = onDragging,
         onSeekEnd = onSeekEnd,
     )
+}
+
+@Composable
+private fun PlayerLandscapeContent(
+    song: Song,
+    player: PlayerState,
+    ui: UiState,
+    progress: StateFlow<PlaybackProgress>,
+    primary: Color,
+    coverUrl: String,
+    fallbackUrl: String,
+    coverFailed: Boolean,
+    onCoverFailed: () -> Unit,
+    coverEntry: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    songLiked: Boolean,
+    onToggleLike: () -> Unit,
+    fontScale: Float,
+    onOpenFontScale: () -> Unit,
+    onClose: () -> Unit,
+    onSeek: (Double) -> Unit,
+    onDragging: (Double) -> Unit,
+    onSeekEnd: (Double) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onCycleLoopMode: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenSongActions: () -> Unit,
+    onToggleTranslation: () -> Unit,
+    onSelectTranslateLang: (String) -> Unit,
+    onToggleWordByWord: () -> Unit,
+    onLineIndexChange: (Int) -> Unit,
+    landscapeLocked: Boolean,
+    onToggleLandscapeLock: () -> Unit,
+    pendingCount: Int,
+    pendingDownloading: Boolean,
+    onPendingView: () -> Unit,
+    onPendingClear: () -> Unit,
+    onPendingBatch: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var controlsVisible by remember { mutableStateOf(false) }
+    var interactionAt by remember { mutableLongStateOf(0L) }
+    var swipeDx by remember(song.id) { mutableFloatStateOf(0f) }
+    val gestureScope = rememberCoroutineScope()
+    val swipeThresholdPx = with(LocalDensity.current) { PlayerLandscapeSwipeThreshold.toPx() }
+    val releaseSwipe: (Float) -> Unit = { dx ->
+        when {
+            dx <= -swipeThresholdPx -> onNext()
+            dx >= swipeThresholdPx -> onPrevious()
+        }
+        gestureScope.launch {
+            val settle = Animatable(swipeDx)
+            settle.animateTo(0f, tween(durationMillis = 160)) {
+                swipeDx = value
+            }
+        }
+    }
+    val controlsAlpha by animateFloatAsState(
+        targetValue = if (controlsVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (controlsVisible) 220 else 180),
+        label = "landscapeControls",
+    )
+
+    LaunchedEffect(controlsVisible, player.isPlaying, interactionAt) {
+        if (!controlsVisible || !player.isPlaying) return@LaunchedEffect
+        delay(PlayerLandscapeControlsHoldMs)
+        val manager = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        if (manager?.isTouchExplorationEnabled == true) return@LaunchedEffect
+        controlsVisible = false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = PlayerLandscapeStartPadding,
+                    end = PlayerLandscapeEndPadding,
+                    top = AppSpacing.sp8,
+                    bottom = AppSpacing.sp8,
+                ),
+        ) {
+            val geo = remember(maxWidth, maxHeight) { playerLandscapeGeometry(maxWidth, maxHeight) }
+            val chipMaxWidth = (geo.coverSize - 32.dp).coerceAtLeast(96.dp)
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(geo.gap),
+            ) {
+                Box(
+                    modifier = Modifier.size(geo.coverSize).align(Alignment.CenterVertically),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(geo.coverSize)
+                            .clip(RoundedCornerShape(AppRadius.r16))
+                            .then(
+                                if (controlsVisible) {
+                                    Modifier
+                                } else {
+                                    Modifier
+                                        .landscapeCoverGestures(
+                                            key = song.id,
+                                            thresholdPx = swipeThresholdPx,
+                                            onTap = {
+                                                controlsVisible = true
+                                                interactionAt = android.os.SystemClock.elapsedRealtime()
+                                            },
+                                            onDrag = { swipeDx = it },
+                                            onRelease = releaseSwipe,
+                                        )
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "${coverA11yLabel(song)}，点按显示播放控制"
+                                            onClick(label = "显示播放控制") {
+                                                controlsVisible = true
+                                                interactionAt = android.os.SystemClock.elapsedRealtime()
+                                                true
+                                            }
+                                        }
+                                },
+                            ),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .graphicsLayer {
+                                    alpha = coverEntry.value
+                                    translationX = swipeDx
+                                    val s = 0.94f + 0.06f * coverEntry.value
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PlayerCoverImage(
+                                coverUrl = coverUrl,
+                                fallbackUrl = fallbackUrl,
+                                size = geo.coverSize,
+                                failed = coverFailed,
+                                onFailed = onCoverFailed,
+                            )
+                        }
+                        if (controlsAlpha > 0f) {
+                            PlayerLandscapeControls(
+                                modifier = Modifier.matchParentSize(),
+                                onDismiss = {
+                                    controlsVisible = false
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                },
+                                alpha = controlsAlpha,
+                                loopMode = player.loopMode,
+                                isPlaying = player.isPlaying,
+                                progress = progress,
+                                isDragging = ui.isDragging,
+                                seekRatio = ui.seekRatio,
+                                audioInfo = player.audioInfo,
+                                audioStatus = player.audioStatus,
+                                chipResetKey = song.id to ui.playerOverlayVisible,
+                                chipMaxWidth = chipMaxWidth,
+                                onDragging = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onDragging(it)
+                                },
+                                onSeekEnd = onSeekEnd,
+                                onTogglePlay = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onTogglePlay()
+                                },
+                                onPrevious = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onPrevious()
+                                },
+                                onNext = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onNext()
+                                },
+                                onCycleLoopMode = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onCycleLoopMode()
+                                },
+                                onOpenQueue = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onOpenQueue()
+                                },
+                                onOpenFontScale = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onOpenFontScale()
+                                },
+                                landscapeLocked = landscapeLocked,
+                                onToggleLandscapeLock = {
+                                    interactionAt = android.os.SystemClock.elapsedRealtime()
+                                    onToggleLandscapeLock()
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(top = AppSpacing.sp20),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = AppSpacing.sp40, end = AppSpacing.sp24),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            MovingText(
+                                text = song.title,
+                                speed = 90f,
+                                pingPong = true,
+                                style = TextStyle(
+                                    color = AppColors.white,
+                                    fontSize = if (geo.compact) {
+                                        PlayerLandscapeTitleCompactSize
+                                    } else {
+                                        PlayerLandscapeTitleSize
+                                    },
+                                    fontWeight = AppFontWeight.bold,
+                                ),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clickableNoRipple { onToggleLike() }
+                                .semantics { contentDescription = likeButtonLabel(songLiked) }
+                                .padding(AppSpacing.sp8),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HeartGlyph(
+                                modifier = Modifier.size(AppIconSize.icon24),
+                                tint = if (songLiked) AppColors.heart else AppColors.glyphStrong,
+                                filled = songLiked,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clickableNoRipple { onOpenSongActions() }
+                                .semantics { contentDescription = "歌曲操作" }
+                                .padding(AppSpacing.sp8),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PlayerDotsGlyph(
+                                modifier = Modifier.size(AppIconSize.icon26),
+                                tint = AppColors.glyphStrong,
+                            )
+                        }
+                    }
+
+                    val landscapeArtist = song.artist.ifBlank {
+                        song.artistNames.joinToString(" / ")
+                    }
+                    if (landscapeArtist.isNotEmpty()) {
+                        Text(
+                            text = landscapeArtist,
+                            color = AppColors.white54,
+                            fontSize = AppFontSize.size13,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = AppSpacing.sp40, end = AppSpacing.sp40, top = AppSpacing.sp2),
+                        )
+                    }
+
+                    if (pendingCount > 0) {
+                        PlayerPendingDownloadBar(
+                            count = pendingCount,
+                            batchDownloading = pendingDownloading,
+                            onView = onPendingView,
+                            onClear = onPendingClear,
+                            onBatch = onPendingBatch,
+                        )
+                    }
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(top = AppSpacing.sp8, bottom = AppSpacing.sp24),
+                    ) {
+                        PlayerLyricsView(
+                            songId = song.id,
+                            lyric = song.lyric,
+                            tlyric = song.tlyric,
+                            wordLyric = song.wordLyric,
+                            isPlaying = player.isPlaying,
+                            progress = progress,
+                            isDragging = ui.isDragging,
+                            seekRatio = ui.seekRatio,
+                            showTranslation = ui.showLyricsTranslation,
+                            translateLangs = song.lyricTranslateLangs,
+                            translateLang = song.lyricTranslateLang,
+                            onSelectTranslateLang = onSelectTranslateLang,
+                            fontScale = fontScale,
+                            primary = primary,
+                            viewportHeight = maxHeight,
+                            keepTopGap = false,
+                            onSeek = onSeek,
+                            onOpenFontScale = onOpenFontScale,
+                            onToggleTranslation = onToggleTranslation,
+                            showWordByWord = ui.showWordByWord,
+                            onToggleWordByWord = onToggleWordByWord,
+                            onLineIndexChange = onLineIndexChange,
+                            showSettingsButton = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerLandscapeControls(
+    modifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
+    alpha: Float,
+    loopMode: LoopMode,
+    isPlaying: Boolean,
+    progress: StateFlow<PlaybackProgress>,
+    isDragging: Boolean,
+    seekRatio: Double,
+    audioInfo: AudioInfo,
+    audioStatus: AudioOutputStatus?,
+    chipResetKey: Any,
+    chipMaxWidth: Dp,
+    onDragging: (Double) -> Unit,
+    onSeekEnd: (Double) -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onCycleLoopMode: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenFontScale: () -> Unit,
+    landscapeLocked: Boolean,
+    onToggleLandscapeLock: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .graphicsLayer { this.alpha = alpha }
+            .clip(RoundedCornerShape(AppRadius.r16))
+            .background(Color.Black.copy(alpha = 0.46f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clickableNoRipple { onDismiss() }
+                .semantics { contentDescription = "隐藏播放控制" },
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = AppSpacing.sp12, top = AppSpacing.sp2),
+        ) {
+            val lockOpen by animateFloatAsState(
+                targetValue = if (landscapeLocked) 0f else 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.62f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "landscapeLock",
+            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(AppColors.whiteA06)
+                    .clickableNoRipple { onToggleLandscapeLock() }
+                    .semantics { contentDescription = if (landscapeLocked) "解锁横屏" else "锁定横屏" },
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayerLockGlyph(
+                    open = lockOpen,
+                    modifier = Modifier.size(AppIconSize.icon22),
+                    tint = AppColors.white,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = AppSpacing.sp12, top = AppSpacing.sp2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(AppColors.whiteA06)
+                    .clickableNoRipple { onOpenFontScale() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "歌词设置",
+                    tint = AppColors.white,
+                    modifier = Modifier.size(AppIconSize.icon22),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(start = AppSpacing.sp4, end = AppSpacing.sp4, top = AppSpacing.sp4, bottom = AppSpacing.sp10),
+        ) {
+            PlayerProgressBarHost(
+                progress = progress,
+                isPlaying = isPlaying,
+                isDragging = isDragging,
+                seekRatio = seekRatio,
+                onDragging = onDragging,
+                onSeekEnd = onSeekEnd,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = AppSpacing.sp4),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clickableNoRipple { onCycleLoopMode() }
+                        .semantics { contentDescription = loopModeA11yLabel(loopMode) },
+                ) {
+                    if (loopMode == LoopMode.shuffle) {
+                        PlayerShuffleGlyph(
+                            modifier = Modifier.size(PlayerLandscapeSideIconSize),
+                            tint = AppColors.white70,
+                        )
+                    } else {
+                        PlayerRepeatGlyph(
+                            modifier = Modifier.size(PlayerLandscapeSideIconSize),
+                            tint = AppColors.white70,
+                        )
+                        if (loopMode == LoopMode.single) {
+                            Text(
+                                text = "1",
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .clearAndSetSemantics { },
+                                color = AppColors.white70,
+                                fontSize = AppFontSize.size9,
+                                fontWeight = AppFontWeight.extraBold,
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(AppSpacing.sp16))
+                Box(
+                    modifier = Modifier
+                        .clickableNoRipple { onPrevious() }
+                        .semantics { contentDescription = "上一首" },
+                ) {
+                    PlayerSkipGlyph(
+                        forward = false,
+                        modifier = Modifier.size(PlayerControlIconSize),
+                        tint = AppColors.white70,
+                    )
+                }
+                Spacer(modifier = Modifier.width(AppSpacing.sp16))
+                Box(
+                    modifier = Modifier
+                        .clickableNoRipple { onTogglePlay() }
+                        .playPauseSemantics(),
+                ) {
+                    if (isPlaying) {
+                        PauseIcon(
+                            modifier = Modifier.size(PlayerPlayIconSize),
+                            tint = AppColors.white70,
+                        )
+                    } else {
+                        PlayIcon(
+                            modifier = Modifier.size(PlayerPlayIconSize),
+                            tint = AppColors.white70,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(AppSpacing.sp16))
+                Box(
+                    modifier = Modifier
+                        .clickableNoRipple { onNext() }
+                        .semantics { contentDescription = "下一首" },
+                ) {
+                    PlayerSkipGlyph(
+                        forward = true,
+                        modifier = Modifier.size(PlayerControlIconSize),
+                        tint = AppColors.white70,
+                    )
+                }
+                Spacer(modifier = Modifier.width(AppSpacing.sp16))
+                Box(
+                    modifier = Modifier
+                        .clickableNoRipple { onOpenQueue() }
+                        .semantics { contentDescription = "播放队列" },
+                ) {
+                    PlayerQueueGlyph(
+                        modifier = Modifier.size(PlayerLandscapeSideIconSize),
+                        tint = AppColors.white70,
+                    )
+                }
+            }
+            PlayerAudioInfoChip(
+                info = audioInfo,
+                status = audioStatus,
+                maxWidth = chipMaxWidth,
+                resetKey = chipResetKey,
+                modifier = Modifier.fillMaxWidth().padding(
+                    start = AppSpacing.sp12,
+                    end = AppSpacing.sp12,
+                    top = AppSpacing.sp6,
+                ),
+            )
+        }
+    }
+}
+
+private fun Modifier.landscapeCoverGestures(
+    key: Any,
+    thresholdPx: Float,
+    onTap: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onRelease: (Float) -> Unit,
+): Modifier = pointerInput(key) {
+    val slop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val startX = down.position.x
+        var dx = 0f
+        var dragging = false
+        while (true) {
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            dx = change.position.x - startX
+            if (!dragging && kotlin.math.abs(dx) > slop) dragging = true
+            if (dragging) {
+                onDrag(dx * 0.35f)
+                change.consume()
+            }
+            if (!change.pressed) break
+        }
+        if (dragging) onRelease(dx) else onTap()
+    }
 }

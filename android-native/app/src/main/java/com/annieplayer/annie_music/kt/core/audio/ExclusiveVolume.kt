@@ -4,25 +4,33 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
- * 设备侧硬件音量的能力与当前档位（**1/256 dB 衰减量**：0 = 不衰减，负值 = 衰减多少 dB）。
+ * 设备侧硬件音量的**调节能力**（Feature Unit 的 Volume 范围，1/256 dB 衰减量）与它报回的当前值。
  *
- * 数值越小越响之外要记住一点：UAC 的 Volume 控制语义就是"衰减量"，不是"增益"。
- * 所以 `db` 可以直接当 dB 用，不需要再取反。
+ * 范围是能力，`db` 是**换算到本方刻度**之后的电平：`[MIN_DB]..[MAX_DB]` 摊在设备的
+ * `[min, max]` 上。两层刻度必须分开，因为设备自己报的单位与档数完全不受我们控制
+ * （实测一台 UAC1 小尾巴报 −127 dB 却照常出声 —— 那条 FU 根本不在输出通路上）。
  */
 data class HardwareVolumeCaps(
     val min: Int,
     val max: Int,
-    val step: Int,
     val value: Int,
 ) {
-    val db: Float get() = value / 256f
+    val span: Int get() = (max - min).coerceAtLeast(1)
 
-    fun stepped(up: Boolean): Int =
-        (if (up) value + step else value - step).coerceIn(min, max)
+    val fraction: Float get() = ((value - min).toFloat() / span).coerceIn(0f, 1f)
+
+    /** 设备侧当前值换算成本方电平。 */
+    val db: Float get() = ExclusiveVolume.MIN_DB + fraction * (ExclusiveVolume.MAX_DB - ExclusiveVolume.MIN_DB)
 
     fun withValue(v: Int): HardwareVolumeCaps = copy(value = v.coerceIn(min, max))
+
+    /** 本方电平换算成设备侧要写入的值。 */
+    fun deviceOf(db: Float): Int =
+        (min + (db - ExclusiveVolume.MIN_DB) / (ExclusiveVolume.MAX_DB - ExclusiveVolume.MIN_DB) * span)
+            .roundToInt().coerceIn(min, max)
 }
 
 /**
@@ -57,6 +65,16 @@ object ExclusiveVolume {
     const val MAX_DB = 0f
     const val STEP_DB = 1f
 
+    /**
+     * 设备报回的电平低于 `MIN_DB + 这个值` 时不采信。
+     *
+     * 判据不是"它是不是最小值"：UAC 里 `0x8000` 是 −∞，但实测有设备回一个**范围之内**的
+     * 极小值（−127 dB）而声音照常 —— 那条 Feature Unit 压根不在输出通路上。
+     * 一个正在出声的通路不可能处在 −54 dB 以下，所以这时的报数描述的不是我们听到的东西，
+     * 拿它当事实就会把音量条冻在底部并显示一个不存在的衰减。
+     */
+    private const val REPORTED_FLOOR_DB = 6f
+
     /** 持久化的最小接口。生产实现是 SharedPreferences，测试用内存表。 */
     interface Store {
         fun get(key: String): Float?
@@ -70,8 +88,8 @@ object ExclusiveVolume {
         /** 这一首是 DSD 直出（DoP / Native）：可以按，但不能改我方增益 */
         val raw: Boolean = false,
         /**
-         * 设备侧硬件音量（Feature Unit 的 Volume 控制）。非 null 时**优先**：
-         * 衰减在 DAC 内部完成，送出去的 PCM 一个字节都不动。
+         * 设备侧硬件音量的**范围**（Feature Unit 的 Volume 控制）。非 null 时衰减在 DAC 内部完成，
+         * 送出去的 PCM 一个字节都不动；`db` 仍是唯一可读的电平。
          */
         val hardware: HardwareVolumeCaps? = null,
         val db: Float = MAX_DB,
@@ -81,8 +99,8 @@ object ExclusiveVolume {
         /** 按键被消费、但增益不可改 —— 界面据此说明原因。 */
         val locked: Boolean get() = available && raw && hardware == null
 
-        /** 当前实际生效的衰减（硬件与软件共用一套 dB，界面只显示这一个数）。 */
-        val effectiveDb: Float get() = hardware?.db ?: db
+        /** 当前实际生效的衰减。硬件音量只是**实现这一档衰减的机构**，刻度仍以本方的 dB 为准。 */
+        val effectiveDb: Float get() = db
     }
 
     private val _state = MutableStateFlow(State())
@@ -126,21 +144,27 @@ object ExclusiveVolume {
     fun attachHardware(caps: HardwareVolumeCaps?, writer: ((Int) -> Unit)?) {
         hwWriter = writer
         val cur = _state.value
-        if (caps == null) {
+        if (caps == null || caps.max <= caps.min) {
             if (cur.hardware != null) _state.value = cur.copy(hardware = null)
             return
         }
-        if (cur.hardware != caps) _state.value = cur.copy(hardware = caps)
+        val reported = caps.db
+        val adopt = reported > MIN_DB + REPORTED_FLOOR_DB
+        _state.value = cur.copy(
+            hardware = if (adopt) caps else null,
+            db = if (adopt) reported else cur.db,
+        )
     }
 
     fun setRoute(routeKey: String, available: Boolean, raw: Boolean) {
         val cur = _state.value
         if (cur.routeKey == routeKey && cur.available == available && cur.raw == raw) return
-        // 换通路 / 重新可用时才回读存档：同一条通路内的按键不能被一次 configure 打回旧值
-        val db = if (available && routeKey != cur.routeKey) {
-            (store?.get(keyOf(routeKey)) ?: MAX_DB).coerceIn(MIN_DB, MAX_DB)
-        } else {
-            cur.db
+        val stored = store?.get(keyOf(routeKey))?.coerceIn(MIN_DB, MAX_DB)
+        val db = when {
+            !available || routeKey == cur.routeKey -> cur.db
+            stored != null -> stored
+            cur.hardware != null -> cur.db
+            else -> MAX_DB
         }
         _state.value = cur.copy(routeKey = routeKey, available = available, raw = raw, db = db)
     }
@@ -154,23 +178,7 @@ object ExclusiveVolume {
     fun step(up: Boolean): Boolean {
         val s = _state.value
         if (!s.available) return false
-        // 硬件音量优先：衰减在 DAC 内部，PCM 一个字节都不动。**DSD 直出也一样能用**
-        // （那是设备自己的衰减，不碰 1-bit 流），所以这一支不看 raw。
-        val hw = s.hardware
-        if (hw != null) {
-            val next = hw.stepped(up)
-            if (next != hw.value) {
-                val updated = hw.withValue(next)
-                _state.value = s.copy(hardware = updated, tick = s.tick + 1)
-                hwWriter?.invoke(next)
-            } else {
-                _state.value = s.copy(tick = s.tick + 1)
-            }
-            return true
-        }
-        if (s.raw) {
-            // 没有硬件音量又碰上 DSD 直出：乘增益会毁掉 1-bit 流。仍要消费并刷新界面，
-            // 静默无效会让人以为按键坏了。
+        if (s.raw && s.hardware == null) {
             _state.value = s.copy(tick = s.tick + 1)
             return true
         }
@@ -179,7 +187,18 @@ object ExclusiveVolume {
         } else {
             (s.db - STEP_DB).coerceAtLeast(MIN_DB)
         }
-        _state.value = s.copy(db = next, tick = s.tick + 1)
+        if (next == s.db) {
+            _state.value = s.copy(tick = s.tick + 1)
+            return true
+        }
+        val hw = s.hardware
+        val device = hw?.deviceOf(next)
+        _state.value = s.copy(
+            db = next,
+            hardware = if (hw != null && device != null) hw.withValue(device) else hw,
+            tick = s.tick + 1,
+        )
+        if (device != null) hwWriter?.invoke(device)
         store?.put(keyOf(s.routeKey), next)
         return true
     }
@@ -188,22 +207,18 @@ object ExclusiveVolume {
     fun setLinear(linear: Float) {
         val s = _state.value
         if (!s.available) return
+        if (s.raw && s.hardware == null) return
         val l = linear.coerceIn(0f, 1f)
-        // 硬件音量优先：把 0..1 线性摊到设备声明的档位区间上。**DSD 直出同样适用**
-        // —— 衰减在 DAC 内部，不碰 1-bit 流。
-        val hw = s.hardware
-        if (hw != null) {
-            val v = (hw.min + (hw.max - hw.min) * l).toInt().coerceIn(hw.min, hw.max)
-            if (v != hw.value) {
-                _state.value = s.copy(hardware = hw.withValue(v), tick = s.tick + 1)
-                hwWriter?.invoke(v)
-            }
-            return
-        }
-        if (s.raw) return
         val db = dbOf(l).coerceIn(MIN_DB, MAX_DB)
         if (db == s.db) return
-        _state.value = s.copy(db = db, tick = s.tick + 1)
+        val hw = s.hardware
+        val device = hw?.deviceOf(db)
+        _state.value = s.copy(
+            db = db,
+            hardware = if (hw != null && device != null) hw.withValue(device) else hw,
+            tick = s.tick + 1,
+        )
+        if (device != null) hwWriter?.invoke(device)
         store?.put(keyOf(s.routeKey), db)
     }
 

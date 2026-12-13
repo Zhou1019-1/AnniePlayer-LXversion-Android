@@ -187,6 +187,57 @@ class AppleNewTabParseTest {
         assertNull(parseAppleNewTabRoom(mapOf("data" to listOf(mapOf("id" to "r")))))
     }
 
+    @Test
+    fun artists_section_becomes_artist_cards() {
+        val raw = grouping(
+            listOf(
+                section(
+                    id = "artists",
+                    kind = 326,
+                    name = "我们喜欢的艺人",
+                    contents = listOf(artist("1831651635", "CORTIS")),
+                    roomId = "6578423472",
+                ),
+            ),
+        )
+        val section = parseAppleNewTab(raw).single()
+        assertEquals(NewTabSectionKind.Cards, section.kind)
+        assertEquals("我们喜欢的艺人", section.title)
+        assertEquals("6578423472", section.roomId)
+        val item = section.items.single()
+        assertEquals("CORTIS", item.title)
+        assertEquals("", item.subtitle)
+        assertEquals("https://example.com/1831651635/400x400bb.jpg", item.cover)
+        assertTrue(item.circle)
+        val target = item.target
+        assertTrue(target is HomeTarget.Artist)
+        assertEquals("1831651635", (target as HomeTarget.Artist).id)
+        assertEquals("CORTIS", target.name)
+        assertEquals(MusicPlatform.apple, target.platform)
+    }
+
+    @Test
+    fun artist_room_becomes_card_room() {
+        val raw = room(
+            title = "我们喜欢的艺人",
+            contents = listOf(artist("1", "甲"), artist("2", "乙")),
+        )
+        val parsed = parseAppleNewTabRoom(raw)
+        assertEquals(NewTabSectionKind.Artists, parsed?.kind)
+        assertEquals(listOf("甲", "乙"), parsed?.items?.map { it.title })
+        assertTrue(parsed?.items?.get(0)?.circle == true)
+        assertTrue(parsed?.items?.get(0)?.target is HomeTarget.Artist)
+    }
+
+    private fun artist(id: String, name: String): Map<String, Any?> = mapOf(
+        "id" to id,
+        "type" to "artists",
+        "attributes" to mapOf(
+            "name" to name,
+            "artwork" to mapOf("url" to "https://example.com/$id/{w}x{h}bb.jpg"),
+        ),
+    )
+
     private fun room(title: String, contents: List<Any?>): Map<String, Any?> = mapOf(
         "data" to listOf(
             mapOf(

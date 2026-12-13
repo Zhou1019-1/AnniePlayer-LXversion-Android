@@ -1,6 +1,5 @@
 package com.annieplayer.annie_music.kt.widgets
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -38,6 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -50,6 +52,8 @@ import com.annieplayer.annie_music.kt.R
 import com.annieplayer.annie_music.kt.data.source.LxPlugin
 import com.annieplayer.annie_music.kt.data.source.LxSourceMapper
 import com.annieplayer.annie_music.kt.ui.theme.AnnieTypography
+import com.annieplayer.annie_music.kt.ui.theme.AdaptiveLayout
+import com.annieplayer.annie_music.kt.ui.theme.UnscaledContent
 import com.annieplayer.annie_music.kt.ui.theme.AppColors
 import com.annieplayer.annie_music.kt.ui.theme.AppDuration
 import com.annieplayer.annie_music.kt.ui.theme.AppEasing
@@ -79,7 +83,7 @@ fun LxPluginManagerSheet(
 ) {
     var pendingDelete by remember { mutableStateOf<LxPlugin?>(null) }
 
-    BackHandler(enabled = visible) { onClose() }
+    OverlayShell(visible = visible, title = "插件管理", onBack = onClose)
 
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -102,12 +106,7 @@ fun LxPluginManagerSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = scrimAlpha }
-                .clickable(
-                    enabled = visible,
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = {},
-                )
+                .then(if (visible) Modifier.swallowTouches().blockTouches() else Modifier)
                 .background(AppColors.scrim50),
         )
 
@@ -116,7 +115,6 @@ fun LxPluginManagerSheet(
                 .fillMaxSize()
                 .graphicsLayer { translationY = slide * size.height }
                 .background(AppColors.background)
-                .clickableNoRipple { }
                 .systemBarsPadding(),
         ) {
             Row(
@@ -189,7 +187,7 @@ fun LxPluginManagerSheet(
                         contentPadding = PaddingValues(
                             start = AppSpacing.sp24,
                             end = AppSpacing.sp24,
-                            bottom = AppSpacing.sheetBottomInset,
+                            bottom = AdaptiveLayout.sheetBottomInset(),
                         ),
                     ) {
                         items(items = plugins, key = { it.id }) { plugin ->
@@ -260,6 +258,7 @@ private fun LxPluginRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .semantics(mergeDescendants = true) { }
                 .clickable(enabled = plugin.error == null, onClick = onSelect)
                 .padding(AppSpacing.sp16),
         ) {
@@ -393,6 +392,7 @@ fun LxImportUrlDialog(
     if (!visible) return
     var url by remember { mutableStateOf("") }
 
+    UnscaledContent {
     AlertDialog(
         onDismissRequest = { if (!importing) onDismiss() },
         title = { Text(text = "在线导入插件", style = AnnieTypography.dialogTitle) },
@@ -411,10 +411,17 @@ fun LxImportUrlDialog(
                     textStyle = TextStyle(color = AppColors.white, fontSize = AppFontSize.size15),
                     cursorBrush = SolidColor(AppColors.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "插件地址" },
                 )
                 if (url.isEmpty()) {
-                    Text(text = "https://…/plugin.js", color = AppColors.white30, fontSize = AppFontSize.size15)
+                    Text(
+                        text = "https://…/plugin.js",
+                        modifier = Modifier.clearAndSetSemantics { },
+                        color = AppColors.white30,
+                        fontSize = AppFontSize.size15,
+                    )
                 }
             }
         },
@@ -437,4 +444,5 @@ fun LxImportUrlDialog(
         },
         containerColor = AppColors.surface,
     )
+    }
 }
