@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Tracks
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -56,6 +57,8 @@ import com.annieplayer.annie_music.kt.core.audio.ffmpeg.FfmpegLocalExtractor
 import com.annieplayer.annie_music.kt.core.audio.ffmpeg.PositionOnlyDataSource
 import com.annieplayer.annie_music.kt.core.audio.ffmpeg.FfmpegLocalRoute
 import com.annieplayer.annie_music.kt.core.audio.ffmpeg.FfmpegOutputStream
+import com.annieplayer.annie_music.kt.core.audio.ffmpeg.fillMissingAudioInfo
+import com.annieplayer.annie_music.kt.core.audio.ffmpeg.sourceAudioInfo
 import com.annieplayer.annie_music.kt.core.state.MoreSettings
 import com.annieplayer.annie_music.kt.core.state.PlayerBackend
 import com.annieplayer.annie_music.kt.core.state.indexAfterMove
@@ -75,9 +78,7 @@ import com.annieplayer.annie_music.kt.data.sources.qobuz.qobuzHiresFormatId
 import com.annieplayer.annie_music.kt.data.sources.qobuz.qobuzTokenProvider
 import com.arthenica.ffmpegkit.FFprobeKit
 import java.io.File
-import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.log10
 import kotlin.math.roundToLong
@@ -216,6 +217,7 @@ class MediaPlayerBackend(
             return
         }
         p.seekTo(target)
+        _seekFastStart.mark()
         _resumeSeekAttempts++
         _resumeSeekSettled = false
         val attempt = _resumeSeekAttempts
@@ -248,6 +250,8 @@ class MediaPlayerBackend(
 
     private var _upstream: DataSource.Factory? = null
 
+    private val _seekFastStart = SeekFastStart()
+
     /**
      * 整首缓存任务。换歌即取消 —— 否则「听到一半切走」时旧任务还在拉剩下的几十 MB，
      * 新歌的首包会被挤到超时（与 KKBOX 会话的前后台规则同一个理由）。
@@ -259,6 +263,9 @@ class MediaPlayerBackend(
      * 这一版 `CacheWriter` 没有 `isCanceled` 参数，`Job.cancel()` 打断不了阻塞读。
      */
     @Volatile private var _warmGeneration: Int = 0
+
+    /** 预热只允许服务的 URL（由 `_setSource` 每次切歌写入，`release()` 清空） */
+    @Volatile private var _warmTargetUrl: String? = null
 
     /**
      * 等待起跑的整首缓存地址（见 [startPendingWarmIfReady]）。
@@ -276,6 +283,11 @@ class MediaPlayerBackend(
     private var _progressJob: Job? = null
     private var _serviceStarted: Boolean = false
     private var _lastAudioInfo: AudioInfo? = null
+
+    @Volatile
+    private var _sourceUrl: String = ""
+
+    private var _sourceIndex: Int = -1
 
     /**
      * 当前这一首走"我方全链路"（本地 ffmpeg 解封装）的**路径**；空 = 不是全链路源。
@@ -700,6 +712,18 @@ class MediaPlayerBackend(
         }
     }
 
+    private fun _publishAudioInfo(info: AudioInfo?, authoritative: Boolean = false) {
+        val merged = if (authoritative) {
+            fillMissingAudioInfo(info, _lastAudioInfo)
+        } else {
+            fillMissingAudioInfo(_lastAudioInfo, info)
+        }
+        if (merged.isEmpty || merged == _lastAudioInfo) return
+        _lastAudioInfo = merged
+        _applyOutputPolicy(merged)
+        _emit(mapOf("audioInfo" to merged))
+    }
+
     /**
      * 建一条 ExoPlayer。
      *
@@ -1003,6 +1027,9 @@ class MediaPlayerBackend(
     private fun deactivate() {
         _active = false
         _progressJob?.cancel()
+        _warmTargetUrl = null
+        _pendingWarmUrl = null
+        _cancelFullCacheWarm()
         // 【不要 stop ApplePlaybackServer】新实例接管的是**同一个** ExoPlayer，
         // Apple 那首歌还在从这个本机 HLS 端口拉分片；在这里关掉会话会直接把正在播的流掐断。
         // Apple 会话只由「换歌/换源」时的 start()/非 Apple 的 _setSource 负责关闭。
@@ -1044,6 +1071,8 @@ class MediaPlayerBackend(
             backBufferCapMs = _loadControlBackBufferMs,
             forwardBudgetBytes = _loadControlForwardBudgetBytes,
             backBudgetBytes = _loadControlBackBudgetBytes,
+            seekFastStart = _seekFastStart,
+            seekFastStartMs = _loadControlSeekFastStartMs,
         )
 
     private fun _startProgressLoop() {
@@ -1123,6 +1152,7 @@ class MediaPlayerBackend(
             _cacheKeyByUrl.clear()
             _pendingPrefetch.clear()
             _consecutiveFailures = 0
+            _sourceIndex = -1
             _appLoopMode = LoopMode.fromName(loopMode)
             _applyRepeatMode()
             if (_queue.isEmpty()) return@withContext
@@ -1181,6 +1211,9 @@ class MediaPlayerBackend(
 
             _queue = _queue.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
             _currentAbsIndex = indexAfterMove(_currentAbsIndex, fromIndex, toIndex)
+            if (_sourceIndex >= 0) {
+                _sourceIndex = indexAfterMove(_sourceIndex, fromIndex, toIndex)
+            }
             _pendingPrefetch.clear()
             if (_appLoopMode == LoopMode.shuffle) {
                 _shuffleNextIndex = _pickShuffleNext()
@@ -1245,6 +1278,10 @@ class MediaPlayerBackend(
     override suspend fun play() {
         withContext(Dispatchers.Main.immediate) {
             val p = _player ?: return@withContext
+            if (_sourceIndex != _currentAbsIndex) {
+                _playAbsIndex(_currentAbsIndex)
+                return@withContext
+            }
             if (p.mediaItemCount == 0) return@withContext
             // **"暂停后再播不出声"的兜底。**
             //
@@ -1282,6 +1319,7 @@ class MediaPlayerBackend(
     override suspend fun seekTo(seconds: Double) {
         withContext(Dispatchers.Main.immediate) {
             _cancelResumeSeek()
+            _seekFastStart.mark()
             _player?.seekTo((seconds * 1000.0).roundToLong())
         }
     }
@@ -1407,7 +1445,7 @@ class MediaPlayerBackend(
         val url = _inSwitchWindow { _resolveUrl(index, item, false) }
         if (requestId != _playRequestId) return
         if (url == null) {
-            _autoAdvanceOnFailure(index)
+            _notePlaybackFailure(index)
             return
         }
         // 解析期间用户可能已经切歌 -> 放弃本次设置，避免旧请求覆盖新音源
@@ -1421,6 +1459,7 @@ class MediaPlayerBackend(
         if (requestId != _playRequestId) return
 
         _consecutiveFailures = 0
+        _sourceIndex = index
         if (resumeMs > 0L) _armResumeSeek(resumeMs)
         if (autoPlay) {
             _player?.play()
@@ -1553,6 +1592,9 @@ class MediaPlayerBackend(
     ): Boolean {
         val p = _player ?: return false
         return try {
+            val switchedSong = _sourceUrl != url
+            _sourceUrl = url
+            if (switchedSong) _lastAudioInfo = null
             // 传输方式是**每首**的属性，必须先归位：下面只有「本地 + 走全链路」那条分支
             // 会重设它，其余分支（流媒体、普通本地）不改就等于沿用上一首的 DSD 传输方式 ——
             // 于是放完 Native DSD 再放 FLAC，FLAC 会被塞进 raw alt，满幅噪声。
@@ -1631,9 +1673,14 @@ class MediaPlayerBackend(
             // 本地文件 / KKBOX 本机代理不走这条 —— 那两种本身就是磁盘上的一份，见
             // `_startFullCacheWarm` 的注释。Apple 走自己的版本：分片要先解密，见
             // `_startAppleFullCacheWarm`。
+            //
+            // **先掐上一首、再按需开这一首**：`_warmTargetUrl` 是"预热只许服务哪个 URL"的
+            // 唯一凭据，预热任务自己在每一块数据上比对它 —— 所以就算哪条路径漏了这次
+            // `_cancelFullCacheWarm()`，旧任务也会在下一块数据处自己退出（见 [warmStillWanted]）。
+            _warmTargetUrl = url
+            _cancelFullCacheWarm()
             if (bypassDiskCache) {
                 _pendingWarmUrl = null
-                _cancelFullCacheWarm()
             } else if (apple) {
                 _pendingWarmUrl = null
                 _startAppleFullCacheWarm()
@@ -1659,13 +1706,9 @@ class MediaPlayerBackend(
             val source: MediaSource = run {
                 val mediaItem = _buildMediaItem(url, item)
                 // 本地全链路：ffmpeg 自己解封装 + 解码 + 重采样，Media3 只保留时间轴/缓冲/输出。
-                // 命中条件见 FfmpegLocalRoute（冷门容器 / >192k / >24bit）。
-                val localPath = if (localFile) {
-                    runCatching { android.net.Uri.parse(url).path }.getOrNull().orEmpty()
-                } else {
-                    ""
-                }
-                if (localFile && localPath.isNotEmpty() && FfmpegLocalRoute.useFullChain(localPath)) {
+                // 判据见 FfmpegLocalRoute（本地一律全链路，除 content:// / 无 ffmpeg / >24bit）。
+                val localPath = if (localFile) FfmpegLocalRoute.fullChainPath(url) else ""
+                if (localPath.isNotEmpty()) {
                     // DSD 走**自己的轴**：native 只把 1-bit 解成 352800 Hz float（`keepSourceRate`），
                     // 2:1 抽取交给下游 r8brain —— 不是让 libswresample 用 32 抽头 / 线性相位去抽
                     // （那会把 DSD 噪声整形的超声噪声折回音频带，并重新长出前置振铃）。
@@ -1756,7 +1799,10 @@ class MediaPlayerBackend(
             if (step == SwapStep.stopThenSetAndPrepare) runCatching { p.stop() }
             _primeResamplerFor(url)
             p.setMediaSource(source)
-            if (startPositionMs > 0L) runCatching { p.seekTo(startPositionMs) }
+            if (startPositionMs > 0L) {
+                _seekFastStart.mark()
+                runCatching { p.seekTo(startPositionMs) }
+            }
             com.annieplayer.annie_music.kt.core.audio.dap.dapTrace("Q") {
                 "swap-set state=${runCatching { p.playbackState }.getOrDefault(-1)}"
             }
@@ -1849,6 +1895,7 @@ class MediaPlayerBackend(
     private fun _startFullCacheWarm(url: String) {
         val cache = _cache ?: return
         val generation = _cancelFullCacheWarm()
+        val target = url
         val spec = DataSpec(Uri.parse(url))
         _fullCacheJob = _scope.launch(Dispatchers.IO) {
             runCatching {
@@ -1885,7 +1932,7 @@ class MediaPlayerBackend(
                         bytesCached: Long,
                         newBytesCached: Long,
                     ) {
-                        if (generation != _warmGeneration) {
+                        if (!warmStillWanted(generation, _warmGeneration, target, _warmTargetUrl)) {
                             throw CancellationException("full cache warm superseded")
                         }
                         if (downloadActive) {
@@ -1921,6 +1968,7 @@ class MediaPlayerBackend(
         val cache = _cache ?: return
         val targets = ApplePlaybackServer.segmentTargets()
         val generation = _cancelFullCacheWarm()
+        val target = _warmTargetUrl.orEmpty()
         if (targets.isEmpty()) return
         _fullCacheJob = _scope.launch(Dispatchers.IO) {
             val httpFactory = OkHttpDataSource.Factory(globalOkHttp).setUserAgent(_userAgent)
@@ -1932,7 +1980,7 @@ class MediaPlayerBackend(
                     bytesCached: Long,
                     newBytesCached: Long,
                 ) {
-                    if (generation != _warmGeneration) {
+                    if (!warmStillWanted(generation, _warmGeneration, target, _warmTargetUrl)) {
                         throw CancellationException("apple full cache warm superseded")
                     }
                     if (downloadActive) {
@@ -1947,7 +1995,7 @@ class MediaPlayerBackend(
             }
             for ((url, key) in targets) {
                 // 切歌 / 会话关闭后不再开新片：剩下的会在下次播这首时由播放器按需拉
-                if (generation != _warmGeneration) break
+                if (!warmStillWanted(generation, _warmGeneration, target, _warmTargetUrl)) break
                 if (downloadActive) break
                 runCatching {
                     val cacheDataSource = CacheDataSource.Factory()
@@ -2008,11 +2056,11 @@ class MediaPlayerBackend(
         if (index != _currentAbsIndex) return
         val item = _queue.getOrNull(index)
         if (item == null) {
-            _autoAdvanceOnFailure(index)
+            _notePlaybackFailure(index)
             return
         }
         if (_retriedCurrent) {
-            _autoAdvanceOnFailure(index)
+            _notePlaybackFailure(index)
             return
         }
         _retriedCurrent = true
@@ -2022,42 +2070,35 @@ class MediaPlayerBackend(
         val url = _inSwitchWindow { _resolveUrl(index, item, true) }
         if (requestId != _playRequestId) return
         if (url == null) {
-            _autoAdvanceOnFailure(index)
+            _notePlaybackFailure(index)
             return
         }
         _urlCache[_cacheKeyOf(item)] = url
         if (!_setSource(url, item, _resumeSeekTargetMs())) {
             _urlCache.remove(_cacheKeyOf(item))
-            _autoAdvanceOnFailure(index)
+            _notePlaybackFailure(index)
             return
         }
         if (requestId != _playRequestId) return
 
         _consecutiveFailures = 0
+        _sourceIndex = index
         _player?.play()
         _ensureServiceStarted()
         _startPrefetchUpcoming()
         _startAudioInfoProbe(index, url)
     }
 
-    /**
-     * 当前曲目播放失败。
-     *
-     * **不再自动切下一首**：静默跳歌会把失败原因瞬间冲掉（错误只剩下一首的正常状态），
-     * 而且这台 ROM 会丢弃 App 日志，`Log.w` 根本抓不到 —— 现场等于不可见。
-     * 现在改为停下来，原因留在 [AudioDirectProbe.lastPlaybackFailure]（设置页面板可读）。
-     */
-    private suspend fun _autoAdvanceOnFailure(failedIndex: Int) {
+    /** 这一首没播成：只记一笔诊断，**不暂停、不改播放状态**（状态一律由 Media3 的真实回调驱动）。 */
+    private suspend fun _notePlaybackFailure(failedIndex: Int) {
         if (!_active) return
         _consecutiveFailures++
         val label = _queue.getOrNull(failedIndex)
             ?.let { it["title"] ?: it["name"] ?: it["id"] }
             ?: "#$failedIndex"
         AudioDirectProbe.recordPlaybackFailure(
-            "[$label] ${AudioDirectProbe.lastPlaybackFailure} → 已停止（连续失败 $_consecutiveFailures）",
+            "[$label] ${AudioDirectProbe.lastPlaybackFailure} → 这一首没播成（连续失败 $_consecutiveFailures）",
         )
-        _player?.pause()
-        _emit(mapOf("isPlaying" to false))
     }
 
     /** 播放自然结束（对齐 Dart `_handleEnded`）；单曲循环由 `REPEAT_MODE_ONE` 处理不会走到这里 */
@@ -2206,12 +2247,11 @@ class MediaPlayerBackend(
                 return
             }
         }
+        _lastAudioInfo?.takeIf { !it.isEmpty }?.let { _emit(mapOf("audioInfo" to it)) }
         _scope.launch {
             val info = _probeAudioInfo(url)
             if (gen != _generation || index != _currentAbsIndex) return@launch
-            _lastAudioInfo = info
-            _applyOutputPolicy(info)
-            _emit(mapOf("audioInfo" to (info ?: AudioInfo())))
+            _publishAudioInfo(info)
         }
     }
 
@@ -2495,7 +2535,10 @@ class MediaPlayerBackend(
         val resumeTarget = if (!_resumeSeekSettled) _resumeSeekMs else 0L
         if (_setSource(src, item, resumeTarget)) {
             val seekToMs = if (resumeTarget > 0L) 0L else position
-            if (seekToMs > 0) p.seekTo(seekToMs)
+            if (seekToMs > 0) {
+                _seekFastStart.mark()
+                p.seekTo(seekToMs)
+            }
             if (p.playWhenReady) p.play()
         }
     }
@@ -2667,8 +2710,6 @@ class MediaPlayerBackend(
         // 我方是否真的要转：全链路时"解码出来的率"是 pipeline 报的，不是容器源规格。
         // **DSD 也在内**：352800 → 176400 这一级就是我们要的那次抽取，不能排除。
         val decodedRate = pipelineRate.takeIf { it > 0 } ?: plan.sourceRate
-        val willResample = plan.sampleRate > 0 && decodedRate > 0 &&
-            plan.sampleRate != decodedRate
         val needDepthConvert = plan.bitDepth != 0
         // **一次原子配置**（启用 + 目标率 + 目标位深 + 输出低通）。拆成两次调用会留窗口：
         // 音频线程的 `onConfigure` 若落在中间，看到的是"已启用 + 位深仍是旧值"，
@@ -2729,15 +2770,7 @@ class MediaPlayerBackend(
         // `ownSrc` 要等 native 侧的真实输出率确认。
         val tier = when {
             _effectivePath != _plannedSinkPath ->
-                if (willResample) OutputTier.ownSrc else null
-            // DSD 不再排除在 tier 之外：它现在**真的**由我方转（352800 → 176400），
-            // 那就该如实报 `ownSrc`。以前这里写 `isDsd -> null`，是因为那时抽取在
-            // swresample 里做、我方 r8brain 被排除，报什么都是假的。
-            //
-            // 全链路：`plan.sampleRate` 是我们要的目标率，`decodedRate` 是 native 真输出率。
-            // 两者相等就说明这次不需要再转，别声称「我方 SRC」。
-            plan.tier == OutputTier.ownSrc && decodedRate > 0 &&
-                plan.sampleRate == decodedRate -> null
+                if (plan.didResample) OutputTier.ownSrc else null
             else -> plan.tier
         }
         val bitPerfect = tier == OutputTier.bitPerfect
@@ -2764,7 +2797,7 @@ class MediaPlayerBackend(
                 "want=${MoreSettings.usbExclusive} eff=${_effectivePath.key} " +
                 "planPath=${_plannedSinkPath.key} planRate=${plan.sampleRate} " +
                 "srcRate=${plan.sourceRate} " +
-                "planTier=${plan.tier} decoded=$decodedRate willResample=$willResample " +
+                "planTier=${plan.tier} decoded=$decodedRate didResample=${plan.didResample} " +
                 "downgrade=${_downgradeNotice?.reason?.name} tier=$tier " +
                 "infoRate=${info?.sampleRate} pipeline=$pipelineRate " +
                 "deliv=${plan.deliveredRate} native=$nativeRate " +
@@ -2858,7 +2891,7 @@ class MediaPlayerBackend(
                     effectivePath = _effectivePath,
                     downgrade = _downgradeNotice,
                     streamDepth = _streamDepth,
-                    didResample = willResample,
+                    didResample = plan.didResample,
                     // int → float 只是换容器，不算改位深（判据在 `OutputPlan.didConvertDepth`）
                     didConvertDepth = needDepthConvert && plan.didConvertDepth,
                     // `plan.deliveredRate` 才是**交给 sink 的率**；`pipeline.rate` 是 native 的
@@ -2903,11 +2936,7 @@ class MediaPlayerBackend(
         val out = _audioOutput
         val item = _queue.getOrNull(_currentAbsIndex)
         val url = item?.get("url").orEmpty()
-        val localPath = if (url.startsWith("file://")) {
-            runCatching { Uri.parse(url).path }.getOrNull().orEmpty()
-        } else {
-            ""
-        }
+        val fullChainNow = FfmpegLocalRoute.fullChainPath(url).isNotEmpty()
         val sourceRate = info?.sampleRate ?: 0
         val mime = _mimeOfCodec(info?.codec)
         val route = if (out != null) _outputRoute(out) else AudioRoute.other
@@ -2949,7 +2978,7 @@ class MediaPlayerBackend(
             decodedRate = decodedRate,
             aaudioExclusive = aaudioReady,
             followSourceRate = policy.toggles.followSourceRate,
-            fullChain = localPath.isNotEmpty() && FfmpegLocalRoute.useFullChain(localPath),
+            fullChain = fullChainNow,
             dsdTargetRate = dsdTarget,
             rawPassthrough = rawPassthrough,
             deviceFixedRate = if (!usbHead) {
@@ -4375,24 +4404,13 @@ class MediaPlayerBackend(
      */
     private fun _currentFullChainSpec(): FfmpegOutputStream.Spec? {
         val item = _queue.getOrNull(_currentAbsIndex) ?: return null
-        val url = item["url"].orEmpty()
-        if (!url.startsWith("file://")) return null
-        val path = runCatching { Uri.parse(url).path }.getOrNull().orEmpty()
-        if (path.isEmpty() || !FfmpegLocalRoute.useFullChain(path)) return null
+        val path = FfmpegLocalRoute.fullChainPath(item["url"].orEmpty())
+        if (path.isEmpty()) return null
         return FfmpegOutputStream.specFor(path)
     }
 
-    /**
-     * 用 ffprobe 读取 [url] 的格式信息；失败 / 超时返回 null。
-     *
-     * 缓存分片可能还没落盘完整：此时 ffprobe 拿得到采样率/比特率却**拿不到 `codec_name`**，
-     * 于是结果里缺编码。所以探到「无编码」时改用完整 URL 重探一次，保证编码一定拿得到。
-     */
+    /** 读取 [url] 的格式信息：只探磁盘上已有的字节（曲库索引 / Media3 缓存分片），不为探测另发网络请求。 */
     private suspend fun _probeAudioInfo(url: String): AudioInfo? = withContext(Dispatchers.IO) {
-        // 本地文件：优先用**曲库索引**里的信息（扫描时由 TagLib + 头解析算好的
-        // 真实编码 / 位深 / 采样率）。现场 ffprobe 也能跑，但对 `.m4a` 这种
-        // 「ALAC 还是 AAC 取决于 sample entry」的容器，索引里的值更准、更快；
-        // 索引里没有（还没扫进曲库）才退回 ffprobe。
         if (url.startsWith("file://")) {
             val path = runCatching { Uri.parse(url).path }.getOrNull()
             if (!path.isNullOrEmpty()) {
@@ -4412,16 +4430,8 @@ class MediaPlayerBackend(
                 return@withContext _probeTarget(path)
             }
         }
-        val cached = _cachedFileFor(url)?.absolutePath
-        if (cached != null) {
-            val info = _probeTarget(cached)
-            if (info != null && info.codec.isNotEmpty()) return@withContext info
-        }
-        // 首次播放时 Media3 还没 commit 缓存分片（只在数据源关闭时才写索引），本地无文件可探；
-        // 而 ffprobe 直接拉 URL 常拿不到编码 → 自己抓一段头部字节再 probe
-        val prefix = _probeUrlPrefix(url)
-        if (prefix != null && prefix.codec.isNotEmpty()) return@withContext prefix
-        _probeTarget(url)
+        val cached = _cachedFileFor(url)?.absolutePath ?: return@withContext null
+        _probeTarget(cached)
     }
 
     /**
@@ -4442,50 +4452,7 @@ class MediaPlayerBackend(
         return db
     }
 
-    /**
-     * 抓 [url] 开头 [Companion._probePrefixBytes] 字节到临时文件后 probe。
-     *
-     * 首次播放只能这样拿编码：mp3 的 ID3 标签 + 首帧、flac 的 STREAMINFO 都在文件头部，
-     * 拿到头部 ffprobe 就能给出编码 / 位深 / 采样率。用完即删。
-     */
-    private suspend fun _probeUrlPrefix(url: String): AudioInfo? = withContext(Dispatchers.IO) {
-        var file: File? = null
-        try {
-            val req = Request.Builder().url(url).header("User-Agent", _userAgent).build()
-            val client = globalOkHttp.newBuilder()
-                .callTimeout(_probeTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .build()
-            file = File.createTempFile("probe_", ".bin", _context.cacheDir)
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body ?: return@withContext null
-                val wrapped = com.annieplayer.annie_music.kt.core.audio.umcrypto.UmCryptoStreams.wrap(
-                    url,
-                    body.byteStream(),
-                    body.contentLength(),
-                    _userAgent,
-                )
-                wrapped.stream.use { input ->
-                    file.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
-                        var total = 0
-                        while (total < _probePrefixBytes) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            total += n
-                        }
-                    }
-                }
-            }
-            _probeTarget(file.absolutePath)
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { file?.delete() }
-        }
-    }
-
-    /** 对单个目标（本地文件或 URL）跑一次 ffprobe。 */
+    /** 对单个目标（本地文件）跑一次 ffprobe。 */
     private suspend fun _probeTarget(target: String): AudioInfo? = withContext(Dispatchers.IO) {
         try {
             val media = FFprobeKit.getMediaInformation(target, _probeTimeoutMs).mediaInformation
@@ -4664,6 +4631,7 @@ class MediaPlayerBackend(
             _playWhenReadyAtMs = android.os.SystemClock.elapsedRealtime()
             _consumeUsbdacAutoProbePending()
             if (_switchingSource && !_playWhenReady) return
+            if (!isPlaying && _sourceIndex != _currentAbsIndex) return
             _emit(mapOf("isPlaying" to (_player?.playWhenReady == true)))
         }
 
@@ -4673,6 +4641,7 @@ class MediaPlayerBackend(
             _playWhenReadyAtMs = android.os.SystemClock.elapsedRealtime()
             _consumeUsbdacAutoProbePending()
             if (_switchingSource && !playWhenReady) return
+            if (!playWhenReady && _sourceIndex != _currentAbsIndex) return
             _emit(mapOf("isPlaying" to playWhenReady))
         }
 
@@ -4691,8 +4660,25 @@ class MediaPlayerBackend(
             }
         }
 
-        override fun onPlayerError(error: PlaybackException) {
+        override fun onTracksChanged(tracks: Tracks) {
             if (!_active) return
+            val group = tracks.groups.firstOrNull {
+                it.type == C.TRACK_TYPE_AUDIO && it.isSelected && it.length > 0
+            } ?: return
+            val trackIndex = (0 until group.length).firstOrNull { group.isTrackSelected(it) } ?: return
+            val format = group.getTrackFormat(trackIndex)
+            val mime = format.sampleMimeType ?: return
+            if (mime == "audio/raw") return
+            val info = sourceAudioInfo(
+                mime = mime,
+                sampleRate = format.sampleRate,
+                bitrate = format.bitrate,
+                initializationData = format.initializationData.firstOrNull(),
+            )
+            _scope.launch { _publishAudioInfo(info, authoritative = true) }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {            if (!_active) return
             val idx = _currentAbsIndex
             // 顶层 message 只是 "MediaCodecAudioRenderer error, index=..."，
             // 真正的原因（AudioTrack 建轨参数被拒 / 编码不支持 / buffer 非法）在 cause 链里。
@@ -4776,6 +4762,8 @@ class MediaPlayerBackend(
          */
         const val _loadControlBufferForPlaybackAfterRebufferMs: Int = 1_000
 
+        const val _loadControlSeekFastStartMs: Int = 250
+
         /**
          * 后缓冲的**时间上限** 10 s —— 现在只是低码率的兜底，高码率由
          * [_loadControlBackBudgetBytes] 换算成更短的秒数。
@@ -4831,9 +4819,6 @@ class MediaPlayerBackend(
          * 观测窗口（`DEVICE_REEVALUATE_MS`）也在这个量级，留足余量又不至于吞掉真实拔插。
          */
         const val DAP_SELF_ECHO_MS: Long = 1_500L
-
-        /** 首次播放探测音频信息时抓的头部字节数（够覆盖 ID3 标签 + 首帧 / FLAC STREAMINFO） */
-        const val _probePrefixBytes: Int = 256 * 1024
 
         /**
          * 内置 DAC **播放期**开流失败的原因（`Files/dap-open.log`）。

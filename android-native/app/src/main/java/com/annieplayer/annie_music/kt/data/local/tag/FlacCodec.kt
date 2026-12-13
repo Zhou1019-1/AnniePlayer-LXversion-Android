@@ -145,7 +145,8 @@ internal object FlacCodec : TagCodec {
 
     // ── PICTURE 块：**全文大端**（Vorbis comment 是小端，别混） ──
 
-    private fun parsePicture(payload: ByteArray): CoverBytes? {
+    /** Vorbis comment 的 `METADATA_BLOCK_PICTURE` 就是这串字节的 base64，所以它是 internal。 */
+    internal fun parsePicture(payload: ByteArray): CoverBytes? {
         if (payload.size < 8) return null
         var p = 4
         val mimeLen = payload.u32be(p); p += 4

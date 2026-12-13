@@ -35,6 +35,8 @@ internal class ByteBudgetLoadControl(
     private val backBufferCapMs: Int,
     private val forwardBudgetBytes: Int,
     private val backBudgetBytes: Int,
+    private val seekFastStart: SeekFastStart = SeekFastStart(),
+    private val seekFastStartMs: Int = 250,
 ) : DefaultLoadControl(
     allocator,
     maxBufferMsBudget,
@@ -78,6 +80,29 @@ internal class ByteBudgetLoadControl(
     override fun getBackBufferDurationUs(playerId: PlayerId): Long = backBufferDurationUs()
 
     override fun getBackBufferDurationUs(): Long = backBufferDurationUs()
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        seekFastStartDecision(parameters.bufferedDurationUs)?.let { return it }
+        return super.shouldStartPlayback(parameters)
+    }
+
+    override fun shouldStartPlayback(
+        bufferedDurationUs: Long,
+        playbackSpeed: Float,
+        rebuffering: Boolean,
+        targetBufferSize: Long,
+    ): Boolean {
+        seekFastStartDecision(bufferedDurationUs)?.let { return it }
+        return super.shouldStartPlayback(bufferedDurationUs, playbackSpeed, rebuffering, targetBufferSize)
+    }
+
+    private fun seekFastStartDecision(bufferedDurationUs: Long): Boolean? {
+        if (bufferedDurationUs <= 0L) return null
+        if (!seekFastStart.active()) return null
+        if (bufferedDurationUs < seekFastStartMs * 1000L) return null
+        seekFastStart.clear()
+        return true
+    }
 
     private fun allowByBudget(bufferedDurationUs: Long): Boolean {
         val rate = bytesPerSecond

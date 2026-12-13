@@ -78,31 +78,58 @@ internal object OggCodec : TagCodec {
         return bytes
     }
 
-    /** 把若干 packet 打包成页（简化版：一个包一页，够用于头部页群）。 */
-    internal fun pageForPacket(
+    /**
+     * 把若干 packet 打包成**若干**页（一个包可以跨多页）。
+     *
+     * 为什么必须支持跨页：页的 lacing 表最多 255 项、单页最多装 255×255 = 65025 字节，
+     * 而 comment packet 里一旦带上 `METADATA_BLOCK_PICTURE`（封面按 base64 存），
+     * 几百 KB 是常态。以前只写一页，`segCount` 一字节被截断 → 整页链从下一页起全废。
+     *
+     * 续页按规范带 `continued` 标志（0x01），最后一页的 lacing 必须以 <255 结尾
+     * （包长正好是 255 的整数倍时要补一个 0 项，否则读者会以为还有下文）。
+     */
+    internal fun pagesForPacket(
         packet: ByteArray,
         headerType: Int,
-        granule: Long,
         serial: Int,
-        seq: Int,
-    ): ByteArray {
-        val lacing = ArrayList<Int>()
-        var remaining = packet.size
-        while (remaining >= 255) {
-            lacing.add(255)
-            remaining -= 255
+        startSeq: Int,
+    ): List<ByteArray> {
+        val pages = ArrayList<ByteArray>()
+        var pos = 0
+        var seq = startSeq
+        var first = true
+        while (true) {
+            val lacing = ArrayList<Int>()
+            var consumed = 0
+            while (lacing.size < 255) {
+                val remaining = packet.size - pos - consumed
+                if (remaining <= 0) {
+                    if (lacing.isEmpty() || lacing[lacing.size - 1] == 255) lacing.add(0)
+                    break
+                }
+                val seg = if (remaining > 255) 255 else remaining
+                lacing.add(seg)
+                consumed += seg
+                if (seg < 255) break
+            }
+            val continues = pos + consumed < packet.size || lacing[lacing.size - 1] == 255
+            val type = (if (first) headerType else 0) or (if (first) 0 else 0x01)
+            val page = Page(
+                headerType = type,
+                granule = 0L,
+                serial = serial,
+                seq = seq,
+                segments = lacing.toIntArray(),
+                payloadOffset = 0,
+                totalSize = 0,
+            )
+            pages.add(pageBytes(page, ByteArray(0), packet.copyOfRange(pos, pos + consumed), seq))
+            pos += consumed
+            seq++
+            first = false
+            if (!continues) break
         }
-        lacing.add(remaining)
-        val page = Page(
-            headerType = headerType,
-            granule = granule,
-            serial = serial,
-            seq = seq,
-            segments = lacing.toIntArray(),
-            payloadOffset = HEADER_SIZE + lacing.size,
-            totalSize = HEADER_SIZE + lacing.size + packet.size,
-        )
-        return pageBytes(page, ByteArray(0), packet, seq)
+        return pages
     }
 
     // ── 读 ──
@@ -115,8 +142,8 @@ internal object OggCodec : TagCodec {
 
     /** 取 comment packet 的**原始字节**（去掉包头的魔数，交给 [VorbisComment] 解）。 */
     private fun readCommentPacket(file: File): ByteArray? {
-        val (packets, _) = readHeaderPackets(file) ?: return null
-        val comment = packets.getOrNull(1) ?: return null
+        val head = readHeaderGroup(file) ?: return null
+        val comment = head.packets.getOrNull(1) ?: return null
         val prefix = commentPrefix(comment)
         return comment.copyOfRange(prefix.size, comment.size)
     }
@@ -145,44 +172,63 @@ internal object OggCodec : TagCodec {
         var off = 0
         var serial = -1
         val packets = ArrayList<ByteArray>()
+        var current: java.io.ByteArrayOutputStream? = null
+        var want = 3
         while (off + HEADER_SIZE <= buf.size) {
             val page = readPage(buf, off) ?: break
             if (serial < 0) serial = page.serial
             if (page.serial != serial) break
-            // 页内按 lacing 切 packet
+            if (current != null && (page.headerType and 0x01) == 0) return null
             var p = page.payloadOffset
-            var current = java.io.ByteArrayOutputStream()
             for (seg in page.segments) {
-                current.write(buf, p, seg)
+                val acc = current ?: java.io.ByteArrayOutputStream(seg + 256).also { current = it }
+                acc.write(buf, p, seg)
                 p += seg
-                if (seg < 255) { // 一个 packet 结束
-                    packets.add(current.toByteArray())
-                    current = java.io.ByteArrayOutputStream()
+                if (seg < 255) {
+                    packets.add(acc.toByteArray())
+                    current = null
+                    if (packets.size == 1) want = headerPacketCount(packets[0])
                 }
             }
             off += page.totalSize
-            // Vorbis: 3 个包；Opus: 2 个包。到齐就停。
-            if (packets.size >= 3) break
-            if (packets.size >= 2 && packets[0].ascii(0, 8) == "OpusHead") break
+            if (packets.size >= want) break
         }
+        if (current != null) return null
         if (packets.size < 2) return null
         return OggHead(packets, off, serial)
     }
 
-    /**
-     * 读出头部页群里的前几个 packet（ident / comment / setup）。
-     *
-     * @return (packets, 头部页群结束偏移)
-     */
-    private fun readHeaderPackets(file: File): Pair<List<ByteArray>, Int>? {
-        val head = headerPackets(file.readHead(512 * 1024)) ?: return null
-        return head.packets to head.end
+    private fun headerPacketCount(first: ByteArray): Int = when {
+        first.size >= 8 && first.ascii(0, 8) == "OpusHead" -> 2
+        first.size >= 7 && (first[0].toInt() and 0xFF) == 1 && first.ascii(1, 6) == "vorbis" -> 3
+        else -> 2
     }
+
+    /**
+     * 读出头部页群。缓冲区从小到大试：带封面的 comment 动辄几百 KB，
+     * 一开始就按 512 KB 读会解析失败（或者更糟：把没读完的头部当成完整的）。
+     */
+    private fun readHeaderGroup(file: File): OggHead? {
+        val total = file.length()
+        if (total <= 0) return null
+        var size = HEAD_BUFFER.toLong()
+        while (true) {
+            val want = size.coerceAtMost(total)
+            headerPackets(file.readHead(want.toInt()))?.let { return it }
+            if (size >= total || size >= HEAD_BUFFER_MAX) return null
+            size = (size * 8).coerceAtMost(HEAD_BUFFER_MAX)
+        }
+    }
+
+    private const val HEAD_BUFFER = 256 * 1024
+    private const val HEAD_BUFFER_MAX = 32L * 1024 * 1024
 
     // ── 写 ──
 
     override fun write(file: File, bag: TagBag, policy: WritePolicy): WriteResult {
-        val (packets, headerEnd) = readHeaderPackets(file) ?: return WriteResult.fail(format, "读不到头部页群")
+        val head = readHeaderGroup(file) ?: return WriteResult.fail(format, "读不到头部页群")
+        val packets = head.packets
+        val headerEnd = head.end
         val oldComment = packets[1]
         val existing = runCatching { read(file) }.getOrNull()
         val merged = bag.mergedWith(existing)
@@ -192,19 +238,21 @@ internal object OggCodec : TagCodec {
         // 会认为整块标签非法 —— 表现是「文件能播，但所有标签都不见了」。
         // Opus 的 OpusTags 没有这个要求。
         val tail = if (isVorbis) byteArrayOf(1) else ByteArray(0)
-        val newCommentPacket = prefix + VorbisComment.encode(merged) + tail
+        val newCommentPacket = prefix + VorbisComment.encode(merged, withCover = true) + tail
 
-        // 头部页群：ident 原样、comment 换新、其余（setup）原样
+        // 头部页群：ident 原样、comment 换新、其余（setup）原样。
+        // 页数由 pagesForPacket 决定（大 comment 会占多页），seq 在这里连续发号，
+        // 后续音频页接着这个号往下编 —— 全流的 page_sequence 必须严格递增且不重复。
         val rebuilt = java.io.ByteArrayOutputStream()
-        val head = file.readHead(HEADER_SIZE + 255 + 4)
-        val firstPage = readPage(head, 0) ?: return WriteResult.fail(format, "首页解析失败")
-        val serial = firstPage.serial
         var seq = 0
-        rebuilt.write(pageForPacket(packets[0], 0x02, 0L, serial, seq++)) // BOS
-        rebuilt.write(pageForPacket(newCommentPacket, 0x00, 0L, serial, seq++))
-        for (i in 2 until packets.size) {
-            rebuilt.write(pageForPacket(packets[i], 0x00, 0L, serial, seq++))
+        fun emit(packet: ByteArray, headerType: Int) {
+            val pages = pagesForPacket(packet, headerType, head.serial, seq)
+            for (page in pages) rebuilt.write(page)
+            seq += pages.size
         }
+        emit(packets[0], 0x02)
+        emit(newCommentPacket, 0x00)
+        for (i in 2 until packets.size) emit(packets[i], 0x00)
         val headBytes = rebuilt.toByteArray()
 
         // 后续页原样复制，只改 seq + crc。逐页精确读（不能按固定块读，页会跨块被切断）

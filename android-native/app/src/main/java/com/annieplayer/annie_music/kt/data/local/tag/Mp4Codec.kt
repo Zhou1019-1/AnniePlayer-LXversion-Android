@@ -224,13 +224,31 @@ internal object Mp4Codec : TagCodec {
             if (child.type == "udta") continue
             out.write(moov.copyOfRange(child.start, child.end))
         }
-        out.write(buildUdta(bag))
+        out.write(buildUdta(bag, keptUdtaChildren(moov, moovBox)))
         return boxBytes("moov", out.toByteArray())
+    }
+
+    /**
+     * `udta` 里除 `meta` 之外的子盒（`chpl` 章节、`skip` 跳转表、老式 `©xxx` 等）。
+     *
+     * 必须原样搬回去：以前整块 `udta` 被丢掉，只留下我们重建的 `meta/ilst` ——
+     * 结果「改个标题，章节列表就没了」。`meta` 是我们自己重建的那一块，不能重复写。
+     */
+    private fun keptUdtaChildren(moov: ByteArray, moovBox: Box): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        for (udta in children(moov, moovBox.payloadStart, moovBox.end)) {
+            if (udta.type != "udta") continue
+            for (child in children(moov, udta.payloadStart, udta.end)) {
+                if (child.type == "meta") continue
+                out.write(moov.copyOfRange(child.start, child.end))
+            }
+        }
+        return out.toByteArray()
     }
 
     internal fun buildUdtaBox(bag: TagBag): ByteArray = buildUdta(bag)
 
-    private fun buildUdta(bag: TagBag): ByteArray {
+    private fun buildUdta(bag: TagBag, kept: ByteArray = ByteArray(0)): ByteArray {
         val ilst = java.io.ByteArrayOutputStream()
         fun text(type: String, value: String?) {
             if (value.isNullOrEmpty()) return
@@ -265,7 +283,7 @@ internal object Mp4Codec : TagCodec {
                 byteArrayOf(0),
         )
         val meta = fullBox("meta", 0, hdlr + boxBytes("ilst", ilst.toByteArray()))
-        return boxBytes("udta", meta)
+        return boxBytes("udta", kept + meta)
     }
 
     private fun item(type: String, typeFlag: Int, payload: ByteArray): ByteArray =

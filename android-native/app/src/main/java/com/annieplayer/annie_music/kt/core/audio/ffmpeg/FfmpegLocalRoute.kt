@@ -1,73 +1,74 @@
 package com.annieplayer.annie_music.kt.core.audio.ffmpeg
 
+import android.net.Uri
 import com.annieplayer.annie_music.kt.data.local.LocalLibraryStore
-import java.util.Locale
+import java.io.File
 
 /**
  * 本地文件「走不走 ffmpeg 全链路」的判定（**唯一一处**）。
  *
- * 判据：
- * 1. **Media3 连解封装都不会的容器** → 全链路（ffmpeg 从文件头开始读）；
- * 2. **采样率超过 192k**（384k/768k 母带、DSD 直转产物）→ 全链路，
- *    因为 `AudioFormat` 的合法档位最高就是 192000，必须由全链路整数降档；
- * 3. **位深超过 24bit**（32bit int / float）→ 全链路，避开 16bit 截断；
- * 4. 其余（≤192k 且 ≤24bit：flac / alac / aac / mp3 / wav / aiff …）→ 保持现状：
- *    Media3 解封装 + ffmpeg 解码器。
+ * ## 为什么本地文件**一律**走全链路
  *
- * 没有转码兜底：全链路的定位就是**直接播原始文件**——不产中间文件、不吃缓存配额、
- * 不产生 352.8k 那种非法采样率的转码产物，也不会因为转码等待而卡住首播。
+ * 全链路 = ffmpeg 自己解封装 + 解码 + 重采样，Media3 只保留时间轴 / 缓冲 / 输出。
+ * 相比「Media3 解封装 + ffmpeg 解码」，它多出来的两个好处都是硬需求：
+ *
+ * 1. **seek 是 O(1)**。Media3 的 `FlacExtractor` 不解析 SEEKTABLE，定位靠
+ *    `FlacBinarySearchSeeker` 二分，而二分每一步是 `skipFully()` —— **读进来再丢掉**。
+ *    一次远跳要读掉十几到几十 MB，冷缓存下几百毫秒；`av_seek_frame` 只是 `avio_seek`。
+ *    Media3 的 `ApeExtractor` / `WavPackExtractor` / `TtaExtractor` 同样是读+丢。
+ * 2. **只有一套重采样实现**。两条链的重采样器不同（Media3 AudioProcessor vs ffmpeg swr），
+ *    同一首歌走哪条链声音就不一样 —— 这正是「同一首 flac 有时好听有时不好听」的来源。
+ *
+ * 代价：本地文件的解封装不再由 Media3 做，`MediaMetadata` 仍来自 MediaItem，时长由
+ * `FfmpegLocalExtractor.init()` 从 native 回报，不受影响。
+ *
+ * ## 三种情况**不能**走全链路（每一类都有确定的原因，不是保守）
+ *
+ * - **没有真实文件路径**：native 按路径读文件。`content://` 的 `Uri.path` 是
+ *   `/external/audio/media/123` 这种逻辑路径，open 必然失败 —— 那会把「本来能放」变成
+ *   「放不了」，所以只认 `file://`。
+ * - **native 不可用**（`libanniedsp.so` 没加载 / 没有 ffmpeg）：只能退回 Media3。
+ * - **源位深超过 24 bit**（32bit int / float 的 wav、flac）：native 侧只有 16/24 两个输出
+ *   档位，走全链路等于截断。这类文件留在 Media3 直通（`audio/raw` 原样到 sink），
+ *   **不拿「统一」换降级**。等 native 支持 32bit float 输出再合并。
+ *
+ * 判据本身是纯函数 [fullChainPathFor]（依赖全部注入），可单测。
  */
 internal object FfmpegLocalRoute {
 
-    /** 高解析门槛：超过它就是 AudioFormat 的非法档位 */
-    private const val MAX_LEGAL_RATE = 192_000
+    /** native 侧能吐的最高位深；超过它的源不走全链路（会截断） */
+    const val MAX_NATIVE_BITS: Int = 24
 
-    /** 位深门槛：超过它就交给全链路 */
-    private const val MAX_MEDIA3_BITS = 24
-
-    /**
-     * Media3（ExoPlayer 1.4.x）自带 extractor 能直接 demux 的容器。
-     *
-     * 不在这里的一律走全链路：ape / wv / tta / tak / dsf / dff / wma / dts 变体…
-     */
-    private val MEDIA3_CONTAINERS = setOf(
-        "mp3", "mp2", "mpga", "flac", "m4a", "m4b", "mp4", "aac", "wav", "wave",
-        "ogg", "oga", "opus", "mka", "amr", "3gp", "ac3", "eac3", "caf",
-        // ⚠️ aiff / aif / aifc **刻意不在这里**。
-        //
-        // Media3 的 `AiffExtractor` 确实能 demux，所以它「看起来」该走 Media3；
-        // 但实测 24bit big-endian PCM 交给 AudioSink 后**没有声音**（24bit/96k 的 aiff
-        // 点了不播、也不报错）。ffmpeg 侧 `aiff` demuxer + `pcm_s24be` decoder 都在
-        // （`--enable-demuxer=aiff` / `--enable-decoder=pcm_s24be`），而且全链路输出的是
-        // 统一的小端 PCM，绕开了这条路径。**别把它们加回白名单**，除非实测确认修好了。
+    /** 这一首要用的真实文件路径；空 = 不走全链路，交给 Media3 */
+    fun fullChainPath(url: String): String = fullChainPathFor(
+        url = url,
+        nativeAvailable = NativeFfmpegDemux.isAvailable(),
+        resolvePath = { runCatching { Uri.parse(it).path }.getOrNull().orEmpty() },
+        isReadable = { runCatching { File(it).canRead() }.getOrDefault(false) },
+        bitDepthOf = { LocalLibraryStore.trackOf(it)?.bitDepth ?: 0 },
     )
-
-    fun useFullChain(path: String): Boolean {
-        if (path.isEmpty()) return false
-        if (!NativeFfmpegDemux.isAvailable()) return false
-        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        // `.part` 是「下载中的临时文件」，不是容器扩展名。
-        //
-        // KKBOX 高音质缓存的 `play_*_flac.part` 正是这种：内容是标准 FLAC/M4A。
-        // 不排除的话，同一首歌**第一次播**（本机 http 代理）走 Media3 普通路径、
-        // **第二次播**（缓存命中给的是这个 `.part` 的 file://）被误判成「冷门容器」走全链路
-        // —— 两条链的重采样实现不同（Media3 AudioProcessor vs ffmpeg swr/r8brain），
-        // 声音会不一样，而且 HTTP 那条也没法走全链路（native 是按路径读文件的）。
-        if (ext == "part") return false
-        // 冷门容器：Media3 根本没有对应 Extractor，只能 ffmpeg 从文件头读
-        if (ext.isNotEmpty() && ext !in MEDIA3_CONTAINERS) return true
-        // 常见容器但高解析：索引里有记录才判，没扫到就先按现状播
-        val meta = LocalLibraryStore.trackOf(path) ?: return false
-        if (meta.sampleRate > MAX_LEGAL_RATE) return true
-        if (meta.bitDepth > MAX_MEDIA3_BITS) return true
-        return false
-    }
 
     /** 输出位深：蓝牙链路物理 16bit；否则跟随源（16bit 源不白抬到 24），未知按 24 */
     fun outputBits(path: String, prefer24: Boolean): Int {
         if (!prefer24) return NativeFfmpegDemux.BITS_16
         val meta = LocalLibraryStore.trackOf(path)
-        if (meta != null && meta.bitDepth == 16) return NativeFfmpegDemux.BITS_16
+        if (meta != null && meta.bitDepth in 1..16) return NativeFfmpegDemux.BITS_16
         return NativeFfmpegDemux.BITS_24
     }
+}
+
+internal fun fullChainPathFor(
+    url: String,
+    nativeAvailable: Boolean,
+    resolvePath: (String) -> String,
+    isReadable: (String) -> Boolean,
+    bitDepthOf: (String) -> Int,
+): String {
+    if (!nativeAvailable) return ""
+    if (!url.startsWith("file://", ignoreCase = true)) return ""
+    val path = resolvePath(url)
+    if (path.isEmpty()) return ""
+    if (!isReadable(path)) return ""
+    if (bitDepthOf(path) > FfmpegLocalRoute.MAX_NATIVE_BITS) return ""
+    return path
 }

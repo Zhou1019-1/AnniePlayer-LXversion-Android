@@ -3,10 +3,26 @@ package com.annieplayer.annie_music.kt.data.sources.qq
 import com.annieplayer.annie_music.kt.data.model.Album
 import com.annieplayer.annie_music.kt.data.model.Artist
 import com.annieplayer.annie_music.kt.data.model.Song
+import com.annieplayer.annie_music.kt.data.network.anyToJsonElement
+import com.annieplayer.annie_music.kt.data.network.json
+import com.annieplayer.annie_music.kt.data.network.jsonElementToAny
 
 // ================================================================================================
 // QQ 搜索（musicu `DoSearchForQQMusicMobile`，一个端点用 search_type 区分三类）
 // ================================================================================================
+
+internal fun qqSearchParams(
+    query: String,
+    pageSize: Int,
+    page: Int,
+    searchType: Int = QQ_SEARCH_TYPE_SONG,
+): Map<String, Any?> = mapOf(
+    "query" to query,
+    "search_type" to searchType,
+    "num_per_page" to pageSize,
+    "page_num" to page,
+    "grp" to "1",
+)
 
 /**
  * 拉取 QQ 搜索单页原始条目（[pageSize] ≤ 60）。
@@ -14,32 +30,32 @@ import com.annieplayer.annie_music.kt.data.model.Song
  * musicu 三个坑：`grp` 必须 "1"（否则 item_song 为空）；`page_num` 必须是数字
  * （字符串会被忽略、永远第 1 页）；结果在 `body.item_song`，直接是数组、无 `.list`。
  */
+private suspend fun _qqSearchPost(payload: Map<String, Any?>): Map<String, Any?> {
+    val viaAg1 = runCatching {
+        val text = qqAg1Post(anyToJsonElement(payload).toString())
+        qqToMap(jsonElementToAny(json.parseToJsonElement(text)))
+    }.getOrNull()
+    if (viaAg1 != null && viaAg1.isNotEmpty()) return viaAg1
+    return qqMusicuPost(payload)
+}
+
 private suspend fun _fetchQQSearchRawPage(
     query: String,
     page: Int,
     pageSize: Int,
-    searchType: Int = 0,
+    searchType: Int = QQ_SEARCH_TYPE_SONG,
     bodyKey: String = "item_song",
 ): List<Any?> {
     val payload = mapOf(
         "req_0" to mapOf(
             "module" to "music.search.SearchCgiService",
             "method" to "DoSearchForQQMusicMobile",
-            "param" to mapOf(
-                "query" to query,
-                // 整数枚举：0 歌曲 / 1 歌手 / 2 专辑
-                "search_type" to searchType,
-                "num_per_page" to pageSize,
-                // 必须是数字：字符串会被忽略（永远第 1 页）
-                "page_num" to page,
-                // 必须保留：去掉后 code=0 但 item_song 为空
-                "grp" to "1",
-            ),
+            "param" to qqSearchParams(query, pageSize, page, searchType),
         ),
         "comm" to qqComm(),
     )
     return try {
-        val data = qqMusicuPost(payload)
+        val data = _qqSearchPost(payload)
         val req0 = data["req_0"]
         val body = if (req0 is Map<*, *>) {
             val d = req0["data"]
@@ -82,7 +98,7 @@ suspend fun searchQQMusic(query: String, page: Int = 1, pageSize: Int = 100): Li
     }
 
     val list = collected.drop(skip).take(pageSize)
-    return qqMapSearchSongs(list)
+    return enrichQQQualities(qqMapSearchSongs(list))
 }
 
 /** 搜索 QQ 音乐专辑 */
@@ -90,7 +106,7 @@ suspend fun searchQQAlbum(query: String, page: Int = 1, pageSize: Int = 30): Lis
     val q = query.trim()
     if (q.isEmpty()) return emptyList()
 
-    val list = _fetchQQSearchRawPage(q, page, pageSize, searchType = 2, bodyKey = "item_album")
+    val list = _fetchQQSearchRawPage(q, page, pageSize, searchType = QQ_SEARCH_TYPE_ALBUM, bodyKey = "item_album")
     if (list.isEmpty()) return emptyList()
     return qqMapAlbums(list)
 }
@@ -100,7 +116,7 @@ suspend fun searchQQArtist(query: String): List<Artist> {
     val q = query.trim()
     if (q.isEmpty()) return emptyList()
 
-    val list = _fetchQQSearchRawPage(q, 1, 30, searchType = 1, bodyKey = "singer")
+    val list = _fetchQQSearchRawPage(q, 1, 30, searchType = QQ_SEARCH_TYPE_SINGER, bodyKey = "singer")
     if (list.isEmpty()) return emptyList()
     return qqMapArtists(list)
 }

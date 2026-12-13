@@ -81,7 +81,7 @@ suspend fun getQQArtistSongsRange(
             val info = if (item is Map<*, *>) item["songInfo"] else null
             if (info is Map<*, *>) qqArtistSong(qqNormMap(info)) else null
         }
-        return ArtistSongsPage(songs, total)
+        return ArtistSongsPage(enrichQQQualities(songs), total)
     } catch (_: Throwable) {
         return ArtistSongsPage(emptyList(), 0)
     }

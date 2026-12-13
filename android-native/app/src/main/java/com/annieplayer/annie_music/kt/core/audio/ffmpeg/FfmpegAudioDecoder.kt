@@ -266,29 +266,6 @@ class FfmpegAudioDecoder(
         return 16 to extra
     }
 
-    private fun normalizeAlacConfig(data: ByteArray?): ByteArray? {
-        if (data == null || data.size < 24) return null
-        // Media3 可能给 ALACSpecificConfig（24B），也可能给 alac box（36B）；统一取末尾 24B。
-        return data.copyOfRange(data.size - 24, data.size)
-    }
-
-    private fun normalizeStreamInfo(info: ByteArray?): ByteArray? {
-        if (info == null || info.size < 34) return null
-        if (info.size == 34) return info
-        // Media3 的 FlacStreamMetadata.getFormat() 传进来的就是「fLaC + metadata header + STREAMINFO」（42 字节）
-        if (info.size >= 42 && info[0].toInt() == 'f'.code && info[1].toInt() == 'L'.code) {
-            return info.copyOfRange(8, 42)
-        }
-        // 只有 4 字节 metadata header + STREAMINFO 的形态
-        val headerLength = ((info[1].toInt() and 0xFF) shl 16) or
-            ((info[2].toInt() and 0xFF) shl 8) or (info[3].toInt() and 0xFF)
-        if (info.size >= 38 && (info[0].toInt() and 0x7F) == 0 && headerLength == 34) {
-            return info.copyOfRange(4, 38)
-        }
-        // 兜底：取末尾 34 字节（STREAMINFO 固定长度）
-        return if (info.size > 34) info.copyOfRange(info.size - 34, info.size) else info
-    }
-
     private fun buildFlacHeader(streamInfo: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(4 + 4 + streamInfo.size)
         out.write('f'.code)
@@ -323,13 +300,6 @@ class FfmpegAudioDecoder(
         return body
     }
 
-    private fun readBits(streamInfo: ByteArray?): Int? {
-        if (streamInfo == null || streamInfo.size < 34) return null
-        val b12 = streamInfo[12].toInt() and 0xFF
-        val b13 = streamInfo[13].toInt() and 0xFF
-        return (((b12 and 0x01) shl 4) or (b13 shr 4)) + 1
-    }
-
     private companion object {
         const val MAX_BLOCK_SIZE = 65535
 
@@ -342,4 +312,39 @@ class FfmpegAudioDecoder(
          */
         const val MAX_CONSECUTIVE_FAILURES = 50
     }
+}
+
+internal fun normalizeAlacConfig(data: ByteArray?): ByteArray? {
+    if (data == null || data.size < 24) return null
+    return data.copyOfRange(data.size - 24, data.size)
+}
+
+internal fun normalizeStreamInfo(info: ByteArray?): ByteArray? {
+    if (info == null || info.size < 34) return null
+    if (info.size == 34) return info
+    if (info.size >= 42 && info[0].toInt() == 'f'.code && info[1].toInt() == 'L'.code) {
+        return info.copyOfRange(8, 42)
+    }
+    val headerLength = ((info[1].toInt() and 0xFF) shl 16) or
+        ((info[2].toInt() and 0xFF) shl 8) or (info[3].toInt() and 0xFF)
+    if (info.size >= 38 && (info[0].toInt() and 0x7F) == 0 && headerLength == 34) {
+        return info.copyOfRange(4, 38)
+    }
+    return if (info.size > 34) info.copyOfRange(info.size - 34, info.size) else info
+}
+
+internal fun readBits(streamInfo: ByteArray?): Int? {
+    if (streamInfo == null || streamInfo.size < 34) return null
+    val b12 = streamInfo[12].toInt() and 0xFF
+    val b13 = streamInfo[13].toInt() and 0xFF
+    return (((b12 and 0x01) shl 4) or (b13 shr 4)) + 1
+}
+
+internal fun flacBitDepthOf(initializationData: ByteArray?): Int =
+    readBits(normalizeStreamInfo(initializationData)) ?: 0
+
+internal fun alacBitDepthOf(initializationData: ByteArray?): Int {
+    val config = normalizeAlacConfig(initializationData) ?: return 0
+    val bits = config[5].toInt() and 0xFF
+    return if (bits in 16..32) bits else 0
 }

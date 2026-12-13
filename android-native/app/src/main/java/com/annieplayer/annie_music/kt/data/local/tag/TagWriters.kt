@@ -289,9 +289,18 @@ internal object VorbisComment {
 
     private const val VENDOR = "AnnieTag"
 
+    /**
+     * 封面在 Vorbis comment 里的键：值是 FLAC `PICTURE` 块正文的 base64。
+     *
+     * 不写成普通文本项：解出来是一张图，塞进 [TagBag.extra]（`Map<String, String>`）会
+     * 让「读出→写回」把它当字符串反复搬运，几百 KB 的 base64 每次都进内存。
+     */
+    internal const val PICTURE_KEY = "METADATA_BLOCK_PICTURE"
+
     fun decode(payload: ByteArray): TagBag {
         val out = LinkedHashMap<TagKey, String>()
         val extra = LinkedHashMap<String, String>()
+        var cover: CoverBytes? = null
         if (payload.size < 8) return TagBag()
         var p = 0
         val vendorLen = payload.u32le(p).coerceAtLeast(0)
@@ -300,10 +309,10 @@ internal object VorbisComment {
         val count = payload.u32le(p).coerceAtLeast(0)
         p += 4
         repeat(count) {
-            if (p + 4 > payload.size) return TagBag(out, null, extra)
+            if (p + 4 > payload.size) return TagBag(out, cover, extra)
             val len = payload.u32le(p)
             p += 4
-            if (len < 0 || p + len > payload.size) return TagBag(out, null, extra)
+            if (len < 0 || p + len > payload.size) return TagBag(out, cover, extra)
             val entry = String(payload, p, len, Charsets.UTF_8)
             p += len
             val eq = entry.indexOf('=')
@@ -311,17 +320,23 @@ internal object VorbisComment {
                 val key = entry.substring(0, eq).uppercase()
                 val value = entry.substring(eq + 1)
                 val mapped = keyOf(key)
-                if (mapped != null) {
+                if (key == PICTURE_KEY) {
+                    if (cover == null) cover = decodePicture(value)
+                } else if (mapped != null) {
                     if (out[mapped].isNullOrEmpty() && value.isNotEmpty()) out[mapped] = value
                 } else if (value.isNotEmpty()) {
                     extra.putIfAbsent(key, value)
                 }
             }
         }
-        return TagBag(out, null, extra)
+        return TagBag(out, cover, extra)
     }
 
-    fun encode(bag: TagBag): ByteArray {
+    /**
+     * @param withCover 是否把 [TagBag.cover] 写成 `METADATA_BLOCK_PICTURE`。
+     *   FLAC 不走这条（它有自己的 `PICTURE` 块，两边都写等于存两份）。
+     */
+    fun encode(bag: TagBag, withCover: Boolean = false): ByteArray {
         val vendor = VENDOR.toByteArray(Charsets.UTF_8)
         val entries = ArrayList<ByteArray>()
         for ((key, value) in bag.text) {
@@ -332,8 +347,14 @@ internal object VorbisComment {
         for ((rawKey, value) in bag.extra) {
             if (value.isEmpty()) continue
             val name = rawKey.uppercase()
+            if (name == PICTURE_KEY) continue
             if (keyOf(name) != null) continue
             entries.add("$name=$value".toByteArray(Charsets.UTF_8))
+        }
+        val cover = if (withCover) bag.cover else null
+        if (cover != null && cover.bytes.isNotEmpty()) {
+            val encoded = java.util.Base64.getEncoder().encodeToString(FlacCodec.picturePayload(cover))
+            entries.add("$PICTURE_KEY=$encoded".toByteArray(Charsets.UTF_8))
         }
         val out = java.io.ByteArrayOutputStream()
         out.write(vendor.size.toU32le())
@@ -345,6 +366,10 @@ internal object VorbisComment {
         }
         return out.toByteArray()
     }
+
+    private fun decodePicture(value: String): CoverBytes? = runCatching {
+        FlacCodec.parsePicture(java.util.Base64.getDecoder().decode(value))
+    }.getOrNull()
 
     private fun keyOf(k: String): TagKey? = when (k) {
         "TITLE" -> TagKey.Title
@@ -417,57 +442,88 @@ internal object ApeV2Tag {
     fun decode(tagBytes: ByteArray): TagBag {
         val out = LinkedHashMap<TagKey, String>()
         val extra = LinkedHashMap<String, String>()
+        var cover: CoverBytes? = null
         val footerStart = tagBytes.size - FOOTER_SIZE
         if (footerStart < 0 || tagBytes.ascii(footerStart, 8) != PREAMBLE) return TagBag()
         val count = tagBytes.u32le(footerStart + 16)
         var p = 0
-        repeat(count) {
-            if (p + 8 > footerStart) return@repeat
+        // 用 for + break，不用 repeat(count)：footer 里的 count 是文件里的 32 位整数，
+        // 读到脏数据时可能是 40 亿，`repeat` 会真的空转 40 亿次（表现为「打开这个文件就卡死」）。
+        for (i in 0 until count) {
+            if (p + 8 > footerStart) break
             val valueLen = tagBytes.u32le(p)
             val flags = tagBytes.u32le(p + 4)
             val keyEnd = indexOfNul(tagBytes, p + 8, footerStart)
-            if (keyEnd < 0 || valueLen < 0) return@repeat
+            if (keyEnd < 0 || valueLen < 0) break
             val key = tagBytes.ascii(p + 8, keyEnd - (p + 8))
             val valueStart = keyEnd + 1
-            if (valueStart + valueLen > footerStart) return@repeat
-            val value = String(tagBytes, valueStart, valueLen, Charsets.UTF_8)
+            if (valueStart + valueLen > footerStart) break
+            val valueBytes = tagBytes.copyOfRange(valueStart, valueStart + valueLen)
             p += 8 + (keyEnd - (p + 8)) + 1 + valueLen
-            if (key.isEmpty() || value.isEmpty()) return@repeat
+            if (key.isEmpty() || valueLen == 0) continue
+            if (flags and 0x2 != 0) {
+                // 二进制项：唯一要认的是封面 `Cover Art (Front)`，值是「文件名\0图片字节」
+                if (cover == null && key.startsWith("Cover Art", ignoreCase = true)) {
+                    cover = decodeCover(valueBytes)
+                }
+                continue
+            }
+            val value = String(valueBytes, Charsets.UTF_8)
+            if (value.isEmpty()) continue
             val mapped = keyOf(key)
             if (mapped != null) {
                 if (out[mapped].isNullOrEmpty()) out[mapped] = value
-            } else if (flags and 0x2 == 0) {
-                // 跳过二进制项（封面等），文本项放 extra
+            } else {
                 extra.putIfAbsent(key.uppercase(), value)
             }
         }
-        return TagBag(out, null, extra)
+        return TagBag(out, cover, extra)
+    }
+
+    /** `Cover Art (Front)` 的值：`文件名\0` + 图片字节。 */
+    private fun decodeCover(value: ByteArray): CoverBytes? {
+        val nul = value.indexOf(0)
+        val start = if (nul < 0) 0 else nul + 1
+        if (start >= value.size) return null
+        val image = value.copyOfRange(start, value.size)
+        val png = image.size > 3 &&
+            (image[0].toInt() and 0xFF) == 0x89 && image[1].toInt() == 0x50 &&
+            image[2].toInt() == 0x4E && image[3].toInt() == 0x47
+        return CoverBytes(image, if (png) "image/png" else "image/jpeg")
     }
 
     /** 编成「items + footer」这段字节（最小写法：不写前置 header）。 */
     fun encode(bag: TagBag): ByteArray {
         val items = java.io.ByteArrayOutputStream()
         var count = 0
-        fun item(key: String, value: String) {
+        fun item(key: String, value: ByteArray, flags: Int) {
             val k = key.toByteArray(Charsets.ISO_8859_1)
-            val v = value.toByteArray(Charsets.UTF_8)
-            items.write(v.size.toU32le())
-            items.write(0.toU32le()) // flags：0 = 文本
+            items.write(value.size.toU32le())
+            items.write(flags.toU32le())
             items.write(k)
             items.write(0)
-            items.write(v)
+            items.write(value)
             count++
         }
+        fun textItem(key: String, value: String) = item(key, value.toByteArray(Charsets.UTF_8), 0)
         for ((key, value) in bag.text) {
             if (value.isEmpty()) continue
             val name = nameOf(key) ?: continue
-            item(name, value)
+            textItem(name, value)
         }
         for ((rawKey, value) in bag.extra) {
             if (value.isEmpty()) continue
             val name = rawKey.uppercase()
             if (keyOf(name) != null) continue
-            item(name, value)
+            textItem(name, value)
+        }
+        // 封面：APEv2 里是**二进制项**（flags bit1），值是「文件名\0图片字节」。
+        // 以前这里只写文本项，`.wv` / `.tta` 换封面等于什么都没做（读回来也是 null）。
+        bag.cover?.let { cover ->
+            if (cover.bytes.isNotEmpty()) {
+                val name = "cover.${if (cover.isPng) "png" else "jpg"}".toByteArray(Charsets.ISO_8859_1)
+                item("Cover Art (Front)", name + byteArrayOf(0) + cover.bytes, 0x2)
+            }
         }
         val itemsBytes = items.toByteArray()
         val size = itemsBytes.size + FOOTER_SIZE

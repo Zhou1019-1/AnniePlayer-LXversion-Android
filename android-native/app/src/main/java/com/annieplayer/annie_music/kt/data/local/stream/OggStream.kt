@@ -51,17 +51,20 @@ internal object OggStream : StreamCodec {
         val magic = OggCodec.commentPrefix(oldComment)
         val isVorbis = magic.size == 7 && (magic[0].toInt() and 0xFF) == 3
         val framing = if (isVorbis) byteArrayOf(1) else StreamIo.EMPTY
-        val newComment = magic + VorbisComment.encode(bag) + framing
+        val newComment = magic + VorbisComment.encode(bag, withCover = true) + framing
 
-        // 头部页群重排成「一个包一页」：页数可能和原来不同，但 seq 从 0 连续发号，
-        // 后面的音频页由 pumpBody 接着这个号继续编。
+        // 头部页群重排：包数不变，但**每个包可以占多页**（大 comment / 带封面时必然如此）。
+        // seq 从 0 连续发号，后面的音频页由 pumpBody 接着这个号继续编。
         val out = java.io.ByteArrayOutputStream()
         var seq = 0
-        out.write(OggCodec.pageForPacket(parsed.packets[0], 0x02, 0L, parsed.serial, seq++))
-        out.write(OggCodec.pageForPacket(newComment, 0x00, 0L, parsed.serial, seq++))
-        for (i in 2 until parsed.packets.size) {
-            out.write(OggCodec.pageForPacket(parsed.packets[i], 0x00, 0L, parsed.serial, seq++))
+        fun emit(packet: ByteArray, type: Int) {
+            val pages = OggCodec.pagesForPacket(packet, type, parsed.serial, seq)
+            for (page in pages) out.write(page)
+            seq += pages.size
         }
+        emit(parsed.packets[0], 0x02)
+        emit(newComment, 0x00)
+        for (i in 2 until parsed.packets.size) emit(parsed.packets[i], 0x00)
         return StreamPlan(prefix = out.toByteArray(), skip = parsed.end.toLong())
     }
 
